@@ -84,8 +84,12 @@ Metadados, JSON-LD, o texto da história sem JavaScript, as páginas Sobre, Cont
 - Música: original, composta para o site.
 - Dado da cena 4: Organização Mundial da Saúde, 2017 (9,3% da população brasileira com transtorno de ansiedade).
 - Contatos de ajuda: CVV 188 (cvv.org.br), SAMU 192, CAPS e UBS pelo SUS.
-- Licença: o código está sob a licença MIT (arquivo `LICENSE`). As pessoas em `public/models/`, `public/detail*/` e `assets-src/raw/` não entram nela, porque seguem a licença da RenderPeople.
 - O site é informativo e não substitui acompanhamento profissional. Vale revisar os textos com alguém da área de saúde mental antes de divulgar.
+
+
+## Licença
+
+O código original deste projeto está disponível sob a [licença MIT](LICENSE). Os modelos de pessoas em `public/models/`, `public/detail*/` e `assets-src/raw/` seguem a licença da RenderPeople. Consulte também os créditos dos demais recursos acima.
 
 ---
 
