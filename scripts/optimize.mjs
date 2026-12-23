@@ -94,6 +94,7 @@ const src = process.argv[2] || 'assets-src/raw', only = process.argv.slice(3), d
 fs.mkdirSync(dst, { recursive: true });
 for (const f of fs.readdirSync(src).filter(f => f.endsWith('.glb') && (!only.length || only.includes(f.slice(0, -4))))) {
   const doc = await io.read(path.join(src, f));
+  const prim = doc.getRoot().listMeshes()[0].listPrimitives()[0], before = prim.getAttribute('POSITION').getArray().slice();
   // the baked material only carries vertex colours; the detail textures are loaded separately
   for (const m of doc.getRoot().listMaterials()) { m.setBaseColorTexture(null); m.setNormalTexture(null); }
   await doc.transform(
@@ -102,9 +103,17 @@ for (const f of fs.readdirSync(src).filter(f => f.endsWith('.glb') && (!only.len
     resample({ tolerance: 0.0005 }),
     dedup(),
     prune({ keepAttributes: true }),
-    quantize({ quantizePosition: 14, quantizeNormal: 10, quantizeTexcoord: 14, quantizeColor: 8, quantizeWeight: 8 }),
+    quantize({ pattern: /^(POSITION|NORMAL|TEXCOORD|COLOR|JOINTS|WEIGHTS)(_\d+)?$/, quantizePosition: 14, quantizeNormal: 10, quantizeTexcoord: 14, quantizeColor: 8, quantizeWeight: 8 }),
     meshopt({ encoder: MeshoptEncoder, level: 'high' }),
   );
+  // the cloth of each pose (scripts/cloth) is stored point by point: note the order the points ended up in, and the scale
+  const SRC = prim.getAttribute('_SRC');
+  if (SRC) {
+    const P = prim.getAttribute('POSITION'), order = Array.from(SRC.getArray(), Math.round), a = [], range = [0, 0, 0].map(() => [Infinity, -Infinity, Infinity, -Infinity]);
+    order.forEach((s, i) => { P.getElement(i, a); for (let k = 0; k < 3; k++) { const r = range[k], b = before[s * 3 + k]; r[0] = Math.min(r[0], a[k]); r[1] = Math.max(r[1], a[k]); r[2] = Math.min(r[2], b); r[3] = Math.max(r[3], b); } });
+    fs.writeFileSync(path.join(src, f.replace('.glb', '.order.json')), JSON.stringify({ perUnit: (range[0][3] - range[0][2]) / (range[0][1] - range[0][0]), order }));
+    prim.setAttribute('_SRC', null); SRC.dispose();
+  }
   const out = path.join(dst, f);
   await io.write(out, doc);
   console.log(f, (fs.statSync(path.join(src, f)).size / 1024).toFixed(0) + 'KB ->', (fs.statSync(out).size / 1024).toFixed(0) + 'KB');

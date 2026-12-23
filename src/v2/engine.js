@@ -4,7 +4,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
 import { EffectComposer, RenderPass, EffectPass, DepthOfFieldEffect, BloomEffect, VignetteEffect, MaskFunction } from 'postprocessing';
 import { N8AOPostPass } from 'n8ao';
-import { createSharedUniforms, createPersonMaterial } from '../three/personMaterial.js';
+import { createSharedUniforms, createPersonMaterial, personVertexPars } from '../three/personMaterial.js';
 import { createBackdrop } from '../three/backdrop.js';
 import { GrainEffect } from '../three/GrainEffect.js';
 import { stageUniformsGLSL, stageFunctionsGLSL } from '../three/stage.glsl.js';
@@ -132,7 +132,8 @@ const shadowCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.5, 40);
 shadowCam.layers.set(1);
 const depthMat = new THREE.ShaderMaterial({
   side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2,
-  vertexShader: '#include <common>\n#include <skinning_pars_vertex>\nvoid main(){\n#include <skinbase_vertex>\n#include <begin_vertex>\n#include <skinning_vertex>\ngl_Position = projectionMatrix * modelViewMatrix * vec4(transformed, 1.0); }',
+  uniforms: { uStride: { value: new THREE.Vector4(0, 0, 0, 0) } },
+  vertexShader: personVertexPars + 'void main(){\n#include <skinbase_vertex>\nvec3 transformed = clothPlace();\n#include <skinning_vertex>\ngl_Position = projectionMatrix * modelViewMatrix * vec4(transformed, 1.0); }',
   fragmentShader: 'void main(){ gl_FragColor = vec4(1.0); }',
 });
 let shadowRT = null;
@@ -214,13 +215,28 @@ async function lay(url, kind) {
   return rt.texture;
 }
 
+// Where everyone's hair falls from: an axis out of the middle of the head, through the crown or through the knot it is tied in.
+const CROWN = { carla: [0, 0.25, -1], claudia: [0, 0.1, -1], mei: [0, 0.5, -0.9], sophia: [0, 1, 0.05] };
+function crown(n) {
+  let g = null;
+  models[n].scene.traverse(o => { if (o.isMesh && (!g || o.geometry.attributes.position.count > g.attributes.position.count)) g = o.geometry; });
+  const p = g.attributes.position;
+  g.computeBoundingBox();
+  const top = g.boundingBox.max.y, m = (top - g.boundingBox.min.y) / 1.76, head = new THREE.Box3(), v = new THREE.Vector3();
+  for (let i = 0; i < p.count; i++) if (p.getY(i) > top - 0.2 * m) head.expandByPoint(v.fromBufferAttribute(p, i));
+  const c = head.getCenter(new THREE.Vector3()); c.y = top - 0.12 * m;
+  const z = new THREE.Vector3(...(CROWN[n] || [0, 0.92, -0.38])).normalize(), x = new THREE.Vector3(1, 0, 0), y = new THREE.Vector3().crossVectors(z, x);
+  // the seam of the angle lies under the chin side, where there is no hair to see; one unit is ten centimetres
+  return { uCrown: { value: c }, uCrownDir: { value: new THREE.Matrix3().set(x.x, x.y, x.z, y.x, y.y, y.z, z.x, z.y, z.z).multiplyScalar(10 / m) } };
+}
+
 // The nine people: the bodies first, then the hero's pictures; the others' follow in the background.
 export async function loadPeople() {
   const names = [...PEOPLE, ...STATUES];
   let done = 0;
   await Promise.all(names.map(async n => {
     models[n] = await loader.loadAsync(`${BASE}models/${n}.glb`);
-    mats[n] = createPersonMaterial(shared, { uSheet: { value: plainSheet }, uMask: { value: plainMask } });
+    mats[n] = createPersonMaterial(shared, { uSheet: { value: plainSheet }, uMask: { value: plainMask }, ...crown(n) });
     progressCb(++done / names.length);
   }));
   const dress = async n => {
@@ -252,14 +268,23 @@ export function startBuild(id) {
 }
 export const currentBuild = () => rec;
 
+// Everyone in the same body shares its material: how each one's clothes swing and stir is set just before they are drawn.
+const STILL = new THREE.Vector4(0, 0, 0, 0); // (a bare Vector4 has w = 1)
+function stir(_, __, ___, geometry, material) {
+  const p = this.userData.person, u = material.uniforms;
+  u.uStride.value = geometry.attributes.aSwing0 ? p.swing : STILL;
+  if (u.uAir) u.uAir.value = p.air;
+  material.uniformsNeedUpdate = true;
+}
+
 // A person in the baked pose of the k-th person() call of this scene.
 export function person(name, { pos = [0, 0, 0], heading = 0, walkAt = null } = {}) {
   const root = new THREE.Group();
   const model = SkeletonUtils.clone(models[name].scene);
   root.add(model);
-  const bones = {};
+  const bones = {}, p = { root, model, bones, name, walkAt, pos: [...pos], heading, swing: new THREE.Vector4(0, 0, 0, 0), air: new THREE.Vector4(0, 0, 0, 0) };
   model.traverse(o => {
-    if (o.isSkinnedMesh) { o.material = mats[name]; o.frustumCulled = false; }
+    if (o.isSkinnedMesh) { o.material = mats[name]; o.frustumCulled = false; o.userData = { person: p }; o.onBeforeRender = stir; }
     if (o.isBone) bones[o.name] = o;
   });
   const b = baked?.[rec.id]?.[k++];
@@ -272,7 +297,7 @@ export function person(name, { pos = [0, 0, 0], heading = 0, walkAt = null } = {
   root.updateMatrixWorld(true);
   scene.add(root);
   // what motion.js needs to move them: which call of the scene this was, and where it stood
-  const p = { root, model, bones, name, k: k - 1, walkAt, pos: [...pos], heading, face: b?.face || {} };
+  Object.assign(p, { k: k - 1, face: b?.face || {} });
   setFace(models, p, p.face);
   rec.people.push(p);
   if (name === HERO && !rec.hero) rec.hero = p;

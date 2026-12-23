@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import * as E from './engine.js';
+import { live } from './life.js';
 
 // Movement on top of the baked poses: people walking on paths, a few hand gestures and nods. Every pose is a
 // pure function of the time since the scene came on (nothing accumulates from frame to frame), so the video
@@ -30,6 +31,7 @@ const CYCLE = 34, FPS = 30, F0 = 4;
 // metres covered by one stride cycle at the hero's leg length (the capture walks at 1.08 m/s)
 const STRIDE = 1.08 * CYCLE / FPS;
 const W = { bones: null, q: null, hip: null };
+const qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), qc = new THREE.Quaternion();
 export function prepareWalk() {
   const clip = E.models[E.HERO].animations.find(a => a.name === 'walk');
   const qt = clip.tracks.filter(t => t.name.endsWith('.quaternion'));
@@ -39,10 +41,17 @@ export function prepareWalk() {
   W.q = new Float32Array(CYCLE * B * 4);
   W.hip = new Float32Array(CYCLE * 3);
   const qi = qt.map(t => t.createInterpolant()), hi = ht.createInterpolant();
+  // the capture goes on into the next stride: the first frames ease out of its continuation, so the loop has no seam
+  const EASE = 10;
   for (let f = 0; f < CYCLE; f++) {
-    const time = (F0 + f) / FPS;
-    qi.forEach((it, b) => W.q.set(it.evaluate(time), (f * B + b) * 4));
-    W.hip.set(hi.evaluate(time), f * 3);
+    const time = (F0 + f) / FPS, next = time + CYCLE / FPS, x = Math.min(1, (f + 0.5) / EASE), w = f < EASE ? x * x * (3 - 2 * x) : 1;
+    qi.forEach((it, b) => {
+      qa.fromArray(it.evaluate(time));
+      if (w < 1) qa.slerpQuaternions(qb.fromArray(it.evaluate(next)), qc.copy(qa), w);
+      qa.toArray(W.q, (f * B + b) * 4);
+    });
+    const h = [...hi.evaluate(time)], g = w < 1 ? hi.evaluate(next) : h;
+    for (let c = 0; c < 3; c++) W.hip[f * 3 + c] = g[c] + (h[c] - g[c]) * w;
   }
   // the hip sways around its own mean: keep the sway, drop the offset
   for (const c of [0, 2]) {
@@ -53,7 +62,6 @@ export function prepareWalk() {
   }
 }
 const hipBind = name => E.models[name].scene.getObjectByName('hip').position;
-const qa = new THREE.Quaternion(), qb = new THREE.Quaternion();
 // puts a walker's bones at a point of the cycle (0..1, wrapping)
 function walkPose(p, phase) {
   const f = (((phase % 1) + 1) % 1) * CYCLE, i = Math.floor(f) % CYCLE, j = (i + 1) % CYCLE, w = f - Math.floor(f);
@@ -71,6 +79,8 @@ function walkPose(p, phase) {
     (h[i * 3 + 1] + (h[j * 3 + 1] - h[i * 3 + 1]) * w) * s + p.lift,
     bind.z + (h[i * 3 + 2] + (h[j * 3 + 2] - h[i * 3 + 2]) * w) * s,
   );
+  const a = 2 * Math.PI * phase;
+  p.swing.set(Math.cos(a), Math.sin(a), Math.cos(2 * a), Math.sin(2 * a));
 }
 function asWalker(p) {
   if (p.walkBones) return p;
@@ -378,7 +388,7 @@ function keys(id, p, weights) {
 // ground has steps in it (level(x, z): kerbs) goes up and down them (see stepper). where(t) says where it is (cheap,
 // for planning a crowd) and apply(t) poses it.
 function mover(p, at, dist, { phase0 = 0, level = null } = {}) {
-  asWalker(p);
+  asWalker(p).walks = true;
   const where = t => at(dist(t));
   const steps = level ? stepper(p, at, phase0, level) : null;
   const apply = t => {
@@ -490,6 +500,7 @@ const SCRIPT = {
   // Sunday in the park: he walks up the path behind the camera and stops beside his sister.
   s15(r) {
     const hero = remember(asWalker(r.hero));
+    hero.walks = true;
     const v = 1.08, end = new THREE.Vector3(...hero.pos), D = 2.7, T = 0.8;
     // speed v, then easing to a stop over T seconds: d(t) reaches D at tEnd
     const t1 = (D - (v * T) / 3) / v, tEnd = t1 + T;
@@ -516,6 +527,7 @@ const SCRIPT = {
       if (w > 0) {
         for (const [n, b] of bones) b.quaternion.slerp(standQ[n], w);
         hero.bones.hip.position.lerp(standHip, w);
+        hero.swing.multiplyScalar(1 - w);
       }
       // the foot he stands on stays where it landed while he settles
       if (locked && t > tb) {
@@ -662,13 +674,13 @@ const SCRIPT = {
   },
 };
 
-// Builds the moving parts of a built scene (null when it has none).
+// Builds the moving parts of a built scene: its gestures and walks, and on top of them the life in everyone.
 export function attach(r) {
-  const make = SCRIPT[r.id];
-  if (!make || !W.bones) return null;
+  if (!W.bones) return null;
   // the stop of the walk: a cycle point where the feet pass each other, measured once on the hero
   if (r.hero && r.hero.stopPhase === undefined) measureStop(asWalker(r.hero));
-  const m = make(r);
+  const m = SCRIPT[r.id]?.(r) || { parts: [], still: 0, skip: 0 };
+  m.parts.push(...live(r, m, { turn, touch }));
   const reset = r.people.filter(p => p.touched).map(p => [...p.touched].map(n => [p.bones[n].quaternion, p.base[n]]));
   m.update = t => {
     for (const list of reset) for (const [q, b] of list) q.copy(b);
@@ -699,5 +711,9 @@ function measureStop(p) {
   for (const [n, b] of Object.entries(p.bones)) b.quaternion.copy(save[n]);
   p.bones.hip.position.copy(hip);
   p.root.updateMatrixWorld(true);
+  p.swing.set(0, 0, 0, 0);
   p.stopPhase = best;
 }
+
+// for the cloth solver (scripts/cloth), which walks the same cycle
+export { asWalker, walkPose, CYCLE };

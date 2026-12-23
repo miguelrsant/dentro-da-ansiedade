@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as E from './engine.js';
 import * as M from './motion.js';
 import * as builders from './scenes.js';
+import { hang, loadDrape } from './drape.js';
 import { SCENES } from './story.js';
 import { PALETTES } from '../story.js';
 import { store, emit } from '../store.js';
@@ -18,6 +19,7 @@ function ensure(i) {
   if (i < 0 || i >= N) return null;
   if (!pending[i]) {
     const id = SCENES[i].id;
+    loadDrape(id);
     pending[i] = queue = queue.then(async () => {
       E.startBuild(id);
       await builders[id]();
@@ -26,6 +28,7 @@ function ensure(i) {
       r.head = r.hero ? E.boneAt(r.hero, 'head', [0, 0.06, 0.06]) : null;
       r.heart = r.hero ? E.boneAt(r.hero, 'spine_03', [0.03, -0.04, 0.1]) : null;
       r.motion = M.attach(r);
+      await hang(r);
       recs[i] = r;
       return r;
     });
