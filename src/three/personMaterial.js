@@ -157,7 +157,7 @@ float strands(vec3 h, float bend, float turn) {
 void main() {
   float faceDirection = gl_FrontFacing ? 1.0 : -1.0;
   vec3 n0 = safeNormalize(vViewNormal) * faceDirection;
-  vec4 sheet = texture2D(uSheet, vUv, -0.35);
+  vec4 sheet = texture2D(uSheet, vUv, SHEET_BIAS);
   vec3 mask = texture2D(uMask, vUv).rgb;
   float eye = step(0.5, vEye);
   // clothes end sharply; between hair and skin every pixel is as much of each as the photograph says

@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { EffectComposer, RenderPass, EffectPass, DepthOfFieldEffect, BloomEffect, VignetteEffect, MaskFunction } from 'postprocessing';
+import { EffectComposer, RenderPass, EffectPass, DepthOfFieldEffect, EffectAttribute, FXAAEffect, BloomEffect, VignetteEffect, MaskFunction } from 'postprocessing';
 import { N8AOPostPass } from 'n8ao';
 import { createSharedUniforms, createPersonMaterial, personVertexPars } from '../three/personMaterial.js';
 import { createBackdrop } from '../three/backdrop.js';
@@ -102,7 +102,13 @@ export function createRenderer(canvas, { mobile = false } = {}) {
   const grain = new GrainEffect({ opacity: 0.06 });
   // one pass after the AO, drawn straight to the screen: a second pass that reads depth would draw into the
   // buffer that holds the depth texture when there is no multisampling (phones), and WebGL drops that draw
-  composer.addPass(new EffectPass(camera, dof, bloom, vignette, grain));
+  const effects = [dof, bloom, vignette, grain];
+  if (mobile) { // no multisampling there: smooth the outlines instead, before the blur (the pass sorts by this attribute)
+    const outlines = new FXAAEffect();
+    outlines.setAttributes(EffectAttribute.CONVOLUTION);
+    effects.unshift(outlines);
+  }
+  composer.addPass(new EffectPass(camera, ...effects));
   createShadow(mobile);
   world.matrixWorldAutoUpdate = false; // once a frame, in renderFrame, and not again for each pass
   return renderer;
@@ -150,6 +156,7 @@ let shadowRT = null;
 function createShadow(mobile) {
   const n = mobile ? 1024 : 2048;
   lightDefines.SHADOW_TAPS = mobile ? 7 : 9;
+  lightDefines.SHEET_BIAS = mobile ? '0.25' : '-0.35'; // a weave read too sharply on a phone turns into dots
   const depth = new THREE.DepthTexture(n, n, THREE.UnsignedIntType);
   depth.compareFunction = THREE.LessEqualCompare;
   depth.minFilter = depth.magFilter = THREE.LinearFilter;

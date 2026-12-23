@@ -156,7 +156,7 @@ export async function createStage({ canvas, veil, mobile }) {
       const W = canvas.clientWidth, H = canvas.clientHeight;
       const side = portrait ? 0 : (s.side ?? (s.final ? 0 : 0.13));
       // on tall screens the text sits on top: lower the picture instead
-      const down = portrait && !s.title && !s.final ? 0.12 : 0;
+      const down = portrait && !s.title && !s.final ? (s.down ?? 0.12) : 0;
       const glide = 1 - Math.exp(-dt * 4);
       sideNow += (side - sideNow) * glide;
       downNow += (down - downNow) * glide;

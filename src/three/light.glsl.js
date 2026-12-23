@@ -1,7 +1,7 @@
 // The one key light of the stage, shared by people, furniture and floor: a direction and a soft shadow map.
 // Shadows are what puts a person's weight on a chair and their feet on the ground.
 // shadow taps per pixel: fewer on phones (engine.js sets it before any material is made)
-export const lightDefines = { SHADOW_TAPS: 13 };
+export const lightDefines = { SHADOW_TAPS: 9, SHEET_BIAS: '-0.35' };
 
 export const lightUniformsGLSL = /* glsl */ `
 uniform vec3 uKeyDir;
