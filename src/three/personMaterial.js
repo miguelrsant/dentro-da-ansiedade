@@ -37,6 +37,8 @@ uniform vec4 uAir; // the phases of two ripples running down loose cloth, and ho
 uniform vec3 uCrown;    // where the hair grows from: the middle of the head,
 uniform mat3 uCrownDir; // and round which axis it falls (the crown, or the knot it is tied in)
 varying vec3 vHair;
+varying vec3 vRound;
+varying vec3 vAxis;
 varying vec3 vViewPosition;
 varying vec3 vWorldPosition;
 varying vec3 vViewNormal;
@@ -61,6 +63,13 @@ void main() {
   #include <skinbase_vertex>
   #include <skinnormal_vertex>
   #include <defaultnormal_vertex>
+#ifdef USE_SKINNING
+  mat3 carried = mat3(modelMatrix) * mat3(skinMatrix);
+#else
+  mat3 carried = mat3(modelMatrix);
+#endif
+  vRound = carried * (position - uCrown);
+  vAxis = carried * vec3(uCrownDir[0].z, uCrownDir[1].z, uCrownDir[2].z);
   vec3 transformed = cloth;
   #include <skinning_vertex>
   vec4 worldPosition = modelMatrix * vec4(transformed, 1.0);
@@ -94,11 +103,14 @@ uniform float uDetailCloth;
 uniform float uDetailSkin;
 uniform float uDetailHair;
 uniform float uStrands;
+uniform float uScalp;
 uniform sampler2D uSheet;
 uniform sampler2D uMask;
 ${stageUniformsGLSL}
 ${lightUniformsGLSL}
 varying vec3 vHair;
+varying vec3 vRound;
+varying vec3 vAxis;
 varying vec3 vViewPosition;
 varying vec3 vWorldPosition;
 varying vec3 vViewNormal;
@@ -131,14 +143,14 @@ vec3 ramp3(vec3 a, vec3 b, vec3 c, float t, float m) {
 // bend. h: from the middle of the head; turn: how much of a turn one pixel covers (lines thinner than that fade out).
 float hash21(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 float strands(vec3 h, float bend, float turn) {
-  float a = atan(h.y, h.x) * 0.15915494 + bend, along = length(h) * 2.2, n = 150.0, s = 0.0, much = 0.5;
+  float a = atan(h.y, h.x) * 0.15915494 + bend, along = length(h) * 2.2, n = 230.0, s = 0.0, much = 0.4;
   for (int i = 0; i < 3; i++) {
     vec2 p = vec2(a * n, along + float(i) * 7.3), c = floor(p), f = p - c;
     f *= f * (3.0 - 2.0 * f);
     float x0 = mod(c.x, n), x1 = mod(c.x + 1.0, n);
     s += (mix(mix(hash21(vec2(x0, c.y)), hash21(vec2(x1, c.y)), f.x), mix(hash21(vec2(x0, c.y + 1.0)), hash21(vec2(x1, c.y + 1.0)), f.x), f.y) - 0.5) * much * (1.0 - smoothstep(0.25, 0.7, turn * n));
-    n = floor(n * 2.45);
-    much = 0.95;
+    n = floor(n * 2.3);
+    much = 0.9;
   }
   return s;
 }
@@ -155,7 +167,8 @@ void main() {
   float value = sheet.b;
   vec2 nxy = sheet.rg * 2.0 - 1.0;
   float turn = max(length(dFdx(vHair.xy)), length(dFdy(vHair.xy))) / max(length(vHair.xy), 1e-3) * 0.15915494;
-  vec2 lock = texture2D(uSheet, vUv, 3.5).rb; // which way the lock leans, without its small bumps
+  // which way the lock leans, without its small bumps: read from a picture of about sixty points across, however near we are
+  vec2 lock = textureLod(uSheet, vUv, log2(float(textureSize(uSheet, 0).x)) - 6.0).rb;
   // where hair thins out over skin the picture holds a mixture of both: take each one's own shade back out of it
   float valueH = clamp((value - skin * 0.7) / max(hair, 0.12), 0.05, 1.0), valueS = clamp((value - hair * 0.25) / max(skin, 0.12), 0.05, 1.0);
   if (hair > 0.02) valueH = max(0.03, valueH * (1.0 + uStrands * strands(vHair, (lock.x - 0.5) * 0.05 + lock.y * 0.03, turn)));
@@ -190,12 +203,16 @@ void main() {
   color += mix(uColorBright, vec3(1.0), 0.4) * pow(ndh, 12.0) * uSatin * 0.12 * shade * ao * (0.5 + 0.5 * crease);
 
   // hair: strands from the scan, a band of light that follows them
-  float wrapH = clamp((ndl + 0.4) / 1.4, 0.0, 1.0);
-  float tH = valueH * ((0.3 + 0.3 * sky) * ao + 0.95 * wrapH * mix(0.2, 1.0, shade)) * mix(0.62, 1.0, crease) * (1.0 + 0.35 * ridge) * uLight;
+  // (on the scalp the light goes by the round of the head: the scan's lumps would make it look like clay)
+  float scalp = uScalp * (1.0 - smoothstep(1.15, 1.75, length(vHair)));
+  vec3 NH = safeNormalize(mix(N, safeNormalize(vRound), scalp));
+  float ndlH = dot(NH, uKeyDir), creaseH = mix(mix(0.6, 0.93, scalp), 1.0, crease);
+  float wrapH = clamp((ndlH + 0.4) / 1.4, 0.0, 1.0);
+  float tH = valueH * ((0.3 + 0.3 * (0.5 + 0.5 * NH.y)) * ao + 0.95 * wrapH * mix(0.2, 1.0, shade)) * creaseH * (1.0 + 0.35 * ridge * (1.0 - scalp)) * uLight;
   vec3 colorH = ramp3(deep * 0.72, mix(deep, uColorDark, 0.9), uColorBright, tH, 0.36);
-  vec3 T = safeNormalize(vec3(0.0, 1.0, 0.0) - N * N.y);
+  vec3 fall = mix(vec3(0.0, 1.0, 0.0), safeNormalize(vAxis), scalp), T = safeNormalize(fall - NH * dot(NH, fall));
   float dth = dot(T, H) + (valueH - 0.35) * 0.35;
-  colorH += mix(uColorBright, vec3(1.0), 0.35) * pow(max(0.0, 1.0 - dth * dth), 42.0) * 0.4 * (0.3 + 1.2 * valueH) * shade * ao * mix(0.3, 1.0, crease);
+  colorH += mix(uColorBright, vec3(1.0), 0.35) * pow(max(0.0, 1.0 - dth * dth), 42.0) * 0.4 * (0.3 + 1.2 * valueH) * shade * ao * creaseH;
   color = mix(color, colorH, hair / max(1.0 - skin, 1e-3));
 
   // skin: light goes a little way in and comes out pink where the shadow starts
@@ -263,8 +280,9 @@ export function createSharedUniforms() {
     uSatin: { value: 0.5 },
     uDetailCloth: { value: 1.15 },
     uDetailSkin: { value: 1.0 },
-    uDetailHair: { value: 0.65 },
-    uStrands: { value: 1.0 },
+    uDetailHair: { value: 0.3 },
+    uStrands: { value: 0.95 },
+    uScalp: { value: 0.75 },
   };
 }
 

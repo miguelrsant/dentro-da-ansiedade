@@ -93,6 +93,7 @@ export function createRenderer(canvas, { mobile = false } = {}) {
   ao.configuration.color = new THREE.Color('#2a2f80');
   ao.configuration.halfRes = mobile;
   ao.setQualityMode(mobile ? 'Low' : 'Medium');
+  ao.autoDetectTransparency = false; // nothing here is: do not look through the whole scene for it in every frame
   composer.addPass(ao);
   dof = new DepthOfFieldEffect(camera, { worldFocusDistance: 4, worldFocusRange: 1.2, bokehScale: 4, resolutionScale: mobile ? 0.5 : 0.75 });
   cleanEdges(dof);
@@ -103,6 +104,7 @@ export function createRenderer(canvas, { mobile = false } = {}) {
   // buffer that holds the depth texture when there is no multisampling (phones), and WebGL drops that draw
   composer.addPass(new EffectPass(camera, dof, bloom, vignette, grain));
   createShadow(mobile);
+  world.matrixWorldAutoUpdate = false; // once a frame, in renderFrame, and not again for each pass
   return renderer;
 }
 export function setSize(w, h) {
@@ -111,7 +113,15 @@ export function setSize(w, h) {
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
-export function renderFrame(dt) { if (shown) drawShadow(shown); composer.render(dt); }
+let frame = 0, shaded = null;
+export function renderFrame(dt) {
+  frame++;
+  if (shown?.folk) thin(shown.folk);
+  world.updateMatrixWorld();
+  // a breath hardly moves a shadow: draw it anew for every second frame where people walk, every fourth where they do not
+  if (shown && (shown !== shaded || frame % (shown.people.some(p => p.walks) ? 2 : 4) === 0)) { drawShadow(shown); shaded = shown; }
+  composer.render(dt);
+}
 // a fraction of the starting pixel ratio, for slow machines
 export function setPixelScale(f) {
   renderer.setPixelRatio(baseRatio * f);
@@ -139,7 +149,7 @@ const depthMat = new THREE.ShaderMaterial({
 let shadowRT = null;
 function createShadow(mobile) {
   const n = mobile ? 1024 : 2048;
-  lightDefines.SHADOW_TAPS = mobile ? 7 : 13;
+  lightDefines.SHADOW_TAPS = mobile ? 7 : 9;
   const depth = new THREE.DepthTexture(n, n, THREE.UnsignedIntType);
   depth.compareFunction = THREE.LessEqualCompare;
   depth.minFilter = depth.magFilter = THREE.LinearFilter;
@@ -230,9 +240,25 @@ function crown(n) {
   return { uCrown: { value: c }, uCrownDir: { value: new THREE.Matrix3().set(x.x, x.y, x.z, y.x, y.y, y.z, z.x, z.y, z.z).multiplyScalar(10 / m) } };
 }
 
+// For each body a second, short index over the same points (scripts/far.mjs): the triangles that are enough from afar.
+const short = new Map();
+async function loadFar() {
+  const r = await fetch(`${BASE}v2/far.bin`).catch(() => null);
+  if (!r?.ok || (r.headers.get('content-type') || '').includes('text/html')) return;
+  const raw = new Uint8Array(await r.arrayBuffer()), len = new DataView(raw.buffer).getUint32(0, true);
+  let at = 4 + len;
+  await MeshoptDecoder.ready;
+  for (const [name, list] of Object.entries(JSON.parse(new TextDecoder().decode(raw.subarray(4, at))))) for (const [points, count, bytes] of list) {
+    const index = new Uint32Array(count);
+    MeshoptDecoder.decodeIndexBuffer(new Uint8Array(index.buffer), count, 4, raw.subarray(at, at += bytes));
+    short.set(`${name}/${points}`, new THREE.BufferAttribute(points < 65536 ? Uint16Array.from(index) : index, 1));
+  }
+}
+
 // The nine people: the bodies first, then the hero's pictures; the others' follow in the background.
+// Phones get the pictures at half the size (people/m).
 export async function loadPeople() {
-  const names = [...PEOPLE, ...STATUES];
+  const names = [...PEOPLE, ...STATUES], from = `${BASE}people/${phone ? 'm/' : ''}`;
   let done = 0;
   await Promise.all(names.map(async n => {
     models[n] = await loader.loadAsync(`${BASE}models/${n}.glb`);
@@ -241,9 +267,9 @@ export async function loadPeople() {
   }));
   const dress = async n => {
     const u = mats[n].uniforms;
-    [u.uSheet.value, u.uMask.value] = await Promise.all([lay(`${BASE}people/${n}.webp`, 'planes'), lay(`${BASE}people/${n}-mask.webp`, 'mask')]);
+    [u.uSheet.value, u.uMask.value] = await Promise.all([lay(`${from}${n}.webp`, 'planes'), lay(`${from}${n}-mask.webp`, 'mask')]);
   };
-  await dress(HERO);
+  await Promise.all([dress(HERO), loadFar().catch(e => console.warn(e))]);
   rest = Promise.all(names.filter(n => n !== HERO).map(dress)).catch(e => console.warn(e));
 }
 let rest = null;
@@ -277,6 +303,13 @@ function stir(_, __, ___, geometry, material) {
   material.uniformsNeedUpdate = true;
 }
 
+// The bones go to the GPU once a frame, not once for each pass that draws them.
+function once() {
+  if (this.drawn === frame && frame) return;
+  this.drawn = frame;
+  THREE.Skeleton.prototype.update.call(this);
+}
+
 // A person in the baked pose of the k-th person() call of this scene.
 export function person(name, { pos = [0, 0, 0], heading = 0, walkAt = null } = {}) {
   const root = new THREE.Group();
@@ -284,8 +317,13 @@ export function person(name, { pos = [0, 0, 0], heading = 0, walkAt = null } = {
   root.add(model);
   const bones = {}, p = { root, model, bones, name, walkAt, pos: [...pos], heading, swing: new THREE.Vector4(0, 0, 0, 0), air: new THREE.Vector4(0, 0, 0, 0) };
   model.traverse(o => {
-    if (o.isSkinnedMesh) { o.material = mats[name]; o.frustumCulled = false; o.userData = { person: p }; o.onBeforeRender = stir; }
-    if (o.isBone) bones[o.name] = o;
+    if (o.isSkinnedMesh) { o.material = mats[name]; o.frustumCulled = false; o.userData = { person: p }; o.onBeforeRender = stir; o.skeleton.update = once; }
+    if (o.isBone) {
+      bones[o.name] = o;
+      // eighty bones a person: the renderer need not look for meshes among them, nor anyone keep their Euler angles
+      if (!o.parent.isBone) o.visible = false;
+      o.quaternion._onChange(() => {});
+    }
   });
   const b = baked?.[rec.id]?.[k++];
   if (b && b.name === name) {
@@ -314,6 +352,48 @@ export function statue(name, { pos = [0, 0, 0], heading = 0 } = {}) {
   const s = { root, name, pos: [...pos], heading };
   rec.statues.push(s);
   return s;
+}
+
+// Once a scene stands: the room each person takes up, so that whoever is out of the frame is not drawn, and the light
+// version of each body for when it is far away.
+const SMALL = 330; // pixels a standing person is tall on the screen
+const lightOnes = new WeakMap();
+export function settle(r) {
+  r.folk = [];
+  const box = new THREE.Box3(), v = new THREE.Vector3(), inv = new THREE.Matrix4();
+  for (const p of [...r.people, ...r.statues]) {
+    if (p.bones) {
+      p.root.updateMatrixWorld(true);
+      box.makeEmpty();
+      for (const b of Object.values(p.bones)) box.expandByPoint(v.setFromMatrixPosition(b.matrixWorld));
+    }
+    (p.model || p.root).traverse(o => {
+      if (!o.isMesh) return;
+      if (p.bones) {
+        o.boundingSphere = box.getBoundingSphere(new THREE.Sphere());
+        o.boundingSphere.radius += 0.5; // flesh, hair and clothes, and what the gestures reach
+        o.boundingSphere.applyMatrix4(inv.copy(o.matrixWorld).invert());
+        o.frustumCulled = true;
+      }
+      const near = o.geometry, index = short.get(`${p.name}/${near.attributes.position.count}`);
+      if (!index) return;
+      let far = lightOnes.get(near);
+      if (!far) {
+        far = new THREE.BufferGeometry();
+        for (const [name, a] of Object.entries(near.attributes)) far.setAttribute(name, a);
+        far.setIndex(index);
+        lightOnes.set(near, far);
+      }
+      r.folk.push({ root: p.root, mesh: o, near, far });
+    });
+  }
+}
+function thin(folk) {
+  const tall = renderer.domElement.height * 1.7 / (2 * Math.tan(camera.fov * Math.PI / 360));
+  for (const f of folk) {
+    const small = tall / f.root.position.distanceTo(camera.position) < SMALL * (f.mesh.geometry === f.far ? 1.08 : 1);
+    f.mesh.geometry = small ? f.far : f.near;
+  }
 }
 
 // World position of a bone (or a point offset from it, in the person's own frame).

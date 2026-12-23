@@ -29,6 +29,7 @@ function ensure(i) {
       r.heart = r.hero ? E.boneAt(r.hero, 'spine_03', [0.03, -0.04, 0.1]) : null;
       r.motion = M.attach(r);
       await hang(r);
+      E.settle(r);
       recs[i] = r;
       return r;
     });
