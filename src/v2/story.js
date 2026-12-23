@@ -88,7 +88,7 @@ export const SCENES = [
     note: 'Psicoterapia, como a terapia cognitivo-comportamental, e, quando indicada, medicação ajudam. Pelo SUS, procure um CAPS ou uma UBS.',
   },
   {
-    id: 's14', nav: 'Respire junto', time: 'Todos os dias', place: 'Em casa', pal: 'tide', move: 'push', bpm: 72, breath: true,
+    id: 's14', nav: 'Respire junto', time: 'Todos os dias', place: 'Em casa', pal: 'tide', move: 'push', bpm: 72, breath: true, down: 0.21,
     headline: ['Respire', '*junto.*'],
     note: 'Puxe o ar por 4 segundos, segure por 4 e solte devagar por 6. Soltar o ar mais devagar do que puxa ajuda o corpo a desacelerar.',
   },

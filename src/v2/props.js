@@ -3,6 +3,7 @@ import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { stageUniformsGLSL, stageFunctionsGLSL } from '../three/stage.glsl.js';
+import { lightUniformsGLSL, lightFunctionsGLSL, lightDefines } from '../three/light.glsl.js';
 
 // Furniture and objects in the same unlit language as the people: a dark -> bright ramp driven by
 // the asset's own AO map and a soft key, a tinted rim, and the stage haze. The AO pass adds contact.
@@ -25,6 +26,7 @@ const fragmentShader = /* glsl */ `
 uniform vec3 uPropDark;
 uniform vec3 uPropBright;
 uniform vec3 uColorFresnel;
+uniform vec3 uColorDark;
 uniform float uFogNear;
 uniform float uFogFar;
 uniform float uTone;
@@ -41,11 +43,13 @@ uniform vec2 uNormalScale;
 uniform sampler2D uDiff;
 #endif
 ${stageUniformsGLSL}
+${lightUniformsGLSL}
 varying vec3 vViewPosition;
 varying vec3 vWorldPosition;
 varying vec3 vViewNormal;
 varying vec2 vUv;
 ${stageFunctionsGLSL}
+${lightFunctionsGLSL}
 vec3 safeNormalize(vec3 v) { return v * inversesqrt(max(dot(v, v), 1e-8)); }
 vec3 perturbNormal(vec3 surfPos, vec3 surfNorm, vec2 uv, vec3 mapN) {
   vec3 q0 = dFdx(surfPos), q1 = dFdy(surfPos);
@@ -59,6 +63,7 @@ vec3 perturbNormal(vec3 surfPos, vec3 surfNorm, vec2 uv, vec3 mapN) {
 }
 void main() {
   vec3 n = safeNormalize(vViewNormal) * (gl_FrontFacing ? 1.0 : -1.0);
+  vec3 N0 = safeNormalize((vec4(n, 0.0) * viewMatrix).xyz);
 #ifdef USE_NORMAL
   vec3 mapN = texture2D(uNormal, vUv).xyz * 2.0 - 1.0;
   mapN.xy *= uNormalScale;
@@ -75,10 +80,12 @@ void main() {
   vec3 d = texture2D(uDiff, vUv).rgb;
   tex = mix(1.0, clamp(dot(d, vec3(0.299, 0.587, 0.114)) * 1.6 + 0.25, 0.5, 1.2), uTexMix);
 #endif
-  float key = clamp(dot(N, normalize(vec3(-0.55, 0.65, 0.5))) * 0.5 + 0.5, 0.0, 1.0);
+  float ndl = dot(N, uKeyDir), key = clamp(ndl * 0.5 + 0.5, 0.0, 1.0);
+  float shade = mix(1.0, keyShadow(vWorldPosition, N0), smoothstep(-0.1, 0.25, dot(N0, uKeyDir)));
   float sky = N.y * 0.5 + 0.5;
   float lum = clamp(pow(ao, 1.4) * (0.42 + 0.38 * key + 0.2 * sky) * tex + uTone, 0.0, 1.0);
   vec3 color = mix(uPropDark, uPropBright, lum);
+  color = mix(color * mix(vec3(1.0), uColorDark, 0.55) * 0.8, color, mix(1.0, shade, 0.8 * (1.0 - clamp(uEmissive * 4.0, 0.0, 1.0))));
   float edge = 1.0 - clamp(abs(dot(N, V)), 0.0, 1.0);
   color = mix(color, uColorFresnel, clamp(pow(edge, 2.0) * 0.35 * ao, 0.0, 0.4));
   color += uEmissive;
@@ -99,7 +106,7 @@ export function propMaterial(shared, { ao = null, normal = null, normalScale = [
     uNormalScale: { value: new THREE.Vector2(...normalScale) },
     uDiff: { value: diff },
   };
-  const defines = {};
+  const defines = { ...lightDefines };
   if (ao) defines.USE_AO = '';
   if (normal) defines.USE_NORMAL = '';
   if (diff) defines.USE_DIFF = '';

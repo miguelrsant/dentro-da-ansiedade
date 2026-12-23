@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import * as E from './engine.js';
+import { live } from './life.js';
 
 // Movement on top of the baked poses: people walking on paths, a few hand gestures and nods. Every pose is a
 // pure function of the time since the scene came on (nothing accumulates from frame to frame), so the video
@@ -30,6 +31,7 @@ const CYCLE = 34, FPS = 30, F0 = 4;
 // metres covered by one stride cycle at the hero's leg length (the capture walks at 1.08 m/s)
 const STRIDE = 1.08 * CYCLE / FPS;
 const W = { bones: null, q: null, hip: null };
+const qa = new THREE.Quaternion(), qb = new THREE.Quaternion(), qc = new THREE.Quaternion();
 export function prepareWalk() {
   const clip = E.models[E.HERO].animations.find(a => a.name === 'walk');
   const qt = clip.tracks.filter(t => t.name.endsWith('.quaternion'));
@@ -39,10 +41,17 @@ export function prepareWalk() {
   W.q = new Float32Array(CYCLE * B * 4);
   W.hip = new Float32Array(CYCLE * 3);
   const qi = qt.map(t => t.createInterpolant()), hi = ht.createInterpolant();
+  // the capture goes on into the next stride: the first frames ease out of its continuation, so the loop has no seam
+  const EASE = 10;
   for (let f = 0; f < CYCLE; f++) {
-    const time = (F0 + f) / FPS;
-    qi.forEach((it, b) => W.q.set(it.evaluate(time), (f * B + b) * 4));
-    W.hip.set(hi.evaluate(time), f * 3);
+    const time = (F0 + f) / FPS, next = time + CYCLE / FPS, x = Math.min(1, (f + 0.5) / EASE), w = f < EASE ? x * x * (3 - 2 * x) : 1;
+    qi.forEach((it, b) => {
+      qa.fromArray(it.evaluate(time));
+      if (w < 1) qa.slerpQuaternions(qb.fromArray(it.evaluate(next)), qc.copy(qa), w);
+      qa.toArray(W.q, (f * B + b) * 4);
+    });
+    const h = [...hi.evaluate(time)], g = w < 1 ? hi.evaluate(next) : h;
+    for (let c = 0; c < 3; c++) W.hip[f * 3 + c] = g[c] + (h[c] - g[c]) * w;
   }
   // the hip sways around its own mean: keep the sway, drop the offset
   for (const c of [0, 2]) {
@@ -53,7 +62,6 @@ export function prepareWalk() {
   }
 }
 const hipBind = name => E.models[name].scene.getObjectByName('hip').position;
-const qa = new THREE.Quaternion(), qb = new THREE.Quaternion();
 // puts a walker's bones at a point of the cycle (0..1, wrapping)
 function walkPose(p, phase) {
   const f = (((phase % 1) + 1) % 1) * CYCLE, i = Math.floor(f) % CYCLE, j = (i + 1) % CYCLE, w = f - Math.floor(f);
@@ -71,6 +79,8 @@ function walkPose(p, phase) {
     (h[i * 3 + 1] + (h[j * 3 + 1] - h[i * 3 + 1]) * w) * s + p.lift,
     bind.z + (h[i * 3 + 2] + (h[j * 3 + 2] - h[i * 3 + 2]) * w) * s,
   );
+  const a = 2 * Math.PI * phase;
+  p.swing.set(Math.cos(a), Math.sin(a), Math.cos(2 * a), Math.sin(2 * a));
 }
 function asWalker(p) {
   if (p.walkBones) return p;
@@ -301,7 +311,7 @@ function nods(p, { amp = 3, period = 2.8, from = 0, turnAmp = 0, k = 0 } = {}) {
   return t => { a(t); b(t); c?.(t); };
 }
 // turns the neck and head (part of the way) from where they look towards a point, as w(t) goes 0 → 1
-function lookToward(p, target, w, { share = 0.85 } = {}) {
+function lookToward(p, target, w, { share = 0.85, chest = 0.2 } = {}) {
   p.root.updateMatrixWorld(true);
   const head = p.bones.head, bindQ = new THREE.Quaternion();
   // the face's direction now: the bind pose faces the person's +z
@@ -317,10 +327,10 @@ function lookToward(p, target, w, { share = 0.85 } = {}) {
   yaw = Math.max(-50, Math.min(50, (Math.atan2(Math.sin(yaw), Math.cos(yaw)) / D2R) * share));
   const pitch = (Math.asin(-d.y) - Math.asin(-f.y)) / D2R * share;
   // the lift first, then the turn about the body's upright axis (turning a lowered head first would roll it);
-  // the chest takes a little of the turn
+  // the chest takes a little of the turn, unless something keeps it still
   const parts = [
-    turn(p, 'spine_03', [0, 1, 0], t => w(t) * yaw * 0.2),
-    turn(p, 'neck', [1, 0, 0], t => w(t) * pitch * 0.45), turn(p, 'neck', [0, 1, 0], t => w(t) * yaw * 0.35),
+    turn(p, 'spine_03', [0, 1, 0], t => w(t) * yaw * chest),
+    turn(p, 'neck', [1, 0, 0], t => w(t) * pitch * 0.45), turn(p, 'neck', [0, 1, 0], t => w(t) * yaw * (0.55 - chest)),
     turn(p, 'head', [1, 0, 0], t => w(t) * pitch * 0.55), turn(p, 'head', [0, 1, 0], t => w(t) * yaw * 0.45),
   ];
   return t => { for (const f of parts) f(t); };
@@ -378,7 +388,7 @@ function keys(id, p, weights) {
 // ground has steps in it (level(x, z): kerbs) goes up and down them (see stepper). where(t) says where it is (cheap,
 // for planning a crowd) and apply(t) poses it.
 function mover(p, at, dist, { phase0 = 0, level = null } = {}) {
-  asWalker(p);
+  asWalker(p).walks = true;
   const where = t => at(dist(t));
   const steps = level ? stepper(p, at, phase0, level) : null;
   const apply = t => {
@@ -445,11 +455,11 @@ function spaceOut(list, key, space) {
 // `still` is the time shown with reduced motion; `skip` is where a scene entered from below starts.
 const people = (r, name, i = 0) => r.people.filter(p => p.name === name)[i];
 const SCRIPT = {
-  // The meeting: he presents, opening a hand to the table and then turning from the screen to them, looking
-  // round the faces; the people round the table nod along.
+  // The meeting: he wrings his hands, opens one to the table, then both, and his eyes go round the faces; the people
+  // round the table nod along.
   s08(r) {
     const parts = r.people.filter(p => p !== r.hero).map(p => nods(p, { amp: 2.2, period: 2.4 + seed(p.k, 4) * 1.2, k: p.k, turnAmp: 1.5, from: seed(p.k, 5) }));
-    parts.push(keys('s08', r.hero, t => ({ open: pulse(t, 0.4, 0.7, 1.7, 0.8, 6.5), turn: pulse(t, 3.0, 0.8, 1.7, 0.9, 6.5) })));
+    parts.push(keys('s08', r.hero, t => ({ one: pulse(t, 0.5, 0.55, 1.1, 0.6, 7), both: pulse(t, 4.1, 0.4, 0.5, 0.55, 7) })));
     parts.push(turn(r.hero, 'head', [0, 1, 0], t => ramp(t, 0, 1) * 9 * Math.sin((2 * Math.PI * (t - 0.6)) / 6.5)));
     return { parts, still: 0, skip: 0 };
   },
@@ -458,13 +468,13 @@ const SCRIPT = {
     const parts = r.people.filter(p => p !== r.hero).map(p => nods(p, { amp: 2, period: 2.6 + seed(p.k, 4), k: p.k + 10, turnAmp: 1.5, from: 0.3 }));
     return { parts, still: 0, skip: 0 };
   },
-  // "Você quer conversar?": she reaches an open hand out to him and nods; he slowly lifts his head to her.
+  // "Você quer conversar?": one hand on his back, she opens the other to him and nods; he slowly looks up from his mug.
   s12(r) {
     const carla = people(r, 'carla'), parts = [];
     if (carla) {
       parts.push(keys('s12', carla, t => ({ open: 0.9 * pulse(t, 0.9, 0.9, 2.2, 1.1, 8) })));
       parts.push(nods(carla, { amp: 2.5, period: 2.5, k: 21, from: 2.2 }));
-      parts.push(lookToward(r.hero, E.boneAt(carla, 'head', [0, 0.06, 0.08]).toArray(), t => ramp(t, 1.4, 3.4), { share: 0.7 }));
+      parts.push(lookToward(r.hero, E.boneAt(carla, 'head', [0, 0.06, 0.08]).toArray(), t => ramp(t, 1.4, 3.4), { share: 0.7, chest: 0 })); // (his chest would carry his hands off the mug)
     }
     return { parts, still: 0, skip: 0 };
   },
@@ -487,36 +497,38 @@ const SCRIPT = {
     ];
     return { parts, still: 0, skip: 0 };
   },
-  // Sunday in the park: he walks up the path behind the camera and stops beside his sister.
+  // Sunday in the park: he comes up the path from behind the camera, turns in to his sister and lays a hand on her boy's back.
   s15(r) {
     const hero = remember(asWalker(r.hero));
-    const v = 1.08, end = new THREE.Vector3(...hero.pos), D = 2.7, T = 0.8;
+    hero.walks = true;
+    const v = 1.08, D = 2.7, T = 0.8, TURN = -76, R = 1.1;
     // speed v, then easing to a stop over T seconds: d(t) reaches D at tEnd
     const t1 = (D - (v * T) / 3) / v, tEnd = t1 + T;
     const dist = t => (t < t1 ? v * t : v * t1 + ((v * T) / 3) * (1 - Math.pow(1 - clamp01((t - t1) / T), 3)));
-    const at = path([end.x, end.z - Math.cos(hero.heading) * D], hero.heading, []);
+    // straight on, then round to the right: laid out from the origin, and moved so that it ends where he was built
+    const line = [[D - Math.abs(TURN * D2R) * R], [TURN, R]], from = hero.heading - TURN * D2R, end = path([0, 0], from, line)(D);
+    const at = path([hero.pos[0] - end.x, hero.pos[2] - end.z], from, line);
     // the stride ends with one foot under him and the other passing it
     const phase0 = hero.stopPhase - D / hero.stride;
-    const stand = E.bakedPose('s16', 0), bind = bindOf(hero.name);
-    const standQ = {};
-    for (const n of Object.keys(hero.bones)) standQ[n] = stand.q[n] ? new THREE.Quaternion(...stand.q[n]) : bind[n].clone();
-    const standHip = new THREE.Vector3(...stand.hip);
-    const bones = Object.entries(hero.bones);
-    const tb = tEnd - 0.35, te = tEnd + 0.45;
+    // the legs settle first; the back, the head and the arms follow, and the clothes with them
+    const bones = Object.entries(hero.bones).map(([n, b]) => [b, hero.base[n], /^(hip|upperleg|lowerleg|foot|ball)/.test(n)]);
+    const tb = tEnd - 0.35, te = tEnd + 0.45, ta = tEnd - 0.1, tz = tEnd + 1.15;
     const lock = new THREE.Vector3(), foot = new THREE.Vector3();
     let lockFoot = null;
     const pose = (t, locked) => {
       const d = dist(t), o = at(d);
       hero.root.position.set(o.x, 0, o.z);
       hero.root.rotation.y = o.h;
-      // from the built pose every frame (the bones the walk leaves alone are blended below)
-      for (const [n, b] of bones) b.quaternion.copy(hero.base[n]);
+      // from the built pose every frame, which is how he ends up (the bones the walk leaves alone stay in it)
+      for (const [b, q] of bones) b.quaternion.copy(q);
       walkPose(hero, phase0 + d / hero.stride);
-      const w = ramp(t, tb, te);
+      const w = ramp(t, tb, te), a = ramp(t, ta, tz);
       if (w > 0) {
-        for (const [n, b] of bones) b.quaternion.slerp(standQ[n], w);
-        hero.bones.hip.position.lerp(standHip, w);
+        for (const [b, q, leg] of bones) b.quaternion.slerp(q, leg ? w : a);
+        hero.bones.hip.position.lerp(hero.baseHip, w);
+        hero.swing.multiplyScalar(1 - w);
       }
+      hero.worn = a;
       // the foot he stands on stays where it landed while he settles
       if (locked && t > tb) {
         hero.root.updateMatrixWorld(true);
@@ -525,20 +537,24 @@ const SCRIPT = {
         hero.root.position.z += lock.z - foot.z;
       }
     };
-    // which foot is down when the settling starts, and where
+    // which foot is down when the settling starts, and where it has to land for him to end up where he was built
+    pose(te + 9, false);
+    hero.root.updateMatrixWorld(true);
+    const last = { foot_l: hero.bones.foot_l.getWorldPosition(new THREE.Vector3()), foot_r: hero.bones.foot_r.getWorldPosition(new THREE.Vector3()) };
     pose(tb, false);
     hero.root.updateMatrixWorld(true);
     const fl = hero.bones.foot_l.getWorldPosition(new THREE.Vector3()), fr = hero.bones.foot_r.getWorldPosition(new THREE.Vector3());
     lockFoot = fl.y < fr.y ? 'foot_l' : 'foot_r';
     lock.copy(lockFoot === 'foot_l' ? fl : fr);
-    const parts = [t => pose(t, true)];
+    const miss = last[lockFoot].sub(lock).setY(0);
+    const parts = [t => { pose(t, true); hero.root.position.add(miss); }];
     // Carla comes down the path towards the camera on the left; Claudia walks away on the right, far off
     const carla = people(r, 'carla'), claudia = people(r, 'claudia');
     if (carla) parts.push(mover(carla, path([-1.3, carla.pos[2]], 0), t => 1.1 * Math.min(t, 30), { phase0: seed(1) }).apply);
     if (claudia) parts.push(mover(claudia, path([1.25, claudia.pos[2]], Math.PI), t => 1.05 * Math.min(t, 30), { phase0: seed(2) }).apply);
     // the two on the bench talk: small nods
     for (const [n, k] of [['eric', 3], ['sophia', 4]]) { const p = people(r, n); if (p) parts.push(nods(remember(p), { amp: 2.5, period: 3.1, k, turnAmp: 3 })); }
-    return { parts, still: te + 1, skip: te + 1, focusHero: true, moves: true };
+    return { parts, still: tz + 1, skip: tz + 1, focusHero: true, moves: true };
   },
   // The crossing: everyone walks on and over the street, steps up the far kerb and walks off down the pavement;
   // the people who were standing wait at the kerbs. He stays where he is, and the crossing slowly empties round him.
@@ -662,13 +678,13 @@ const SCRIPT = {
   },
 };
 
-// Builds the moving parts of a built scene (null when it has none).
+// Builds the moving parts of a built scene: its gestures and walks, and on top of them the life in everyone.
 export function attach(r) {
-  const make = SCRIPT[r.id];
-  if (!make || !W.bones) return null;
+  if (!W.bones) return null;
   // the stop of the walk: a cycle point where the feet pass each other, measured once on the hero
   if (r.hero && r.hero.stopPhase === undefined) measureStop(asWalker(r.hero));
-  const m = make(r);
+  const m = SCRIPT[r.id]?.(r) || { parts: [], still: 0, skip: 0 };
+  m.parts.push(...live(r, m, { turn, touch }));
   const reset = r.people.filter(p => p.touched).map(p => [...p.touched].map(n => [p.bones[n].quaternion, p.base[n]]));
   m.update = t => {
     for (const list of reset) for (const [q, b] of list) q.copy(b);
@@ -699,5 +715,9 @@ function measureStop(p) {
   for (const [n, b] of Object.entries(p.bones)) b.quaternion.copy(save[n]);
   p.bones.hip.position.copy(hip);
   p.root.updateMatrixWorld(true);
+  p.swing.set(0, 0, 0, 0);
   p.stopPhase = best;
 }
+
+// for the cloth solver (scripts/cloth), which walks the same cycle
+export { asWalker, walkPose, CYCLE };

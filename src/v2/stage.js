@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import * as E from './engine.js';
 import * as M from './motion.js';
 import * as builders from './scenes.js';
+import { hang, loadDrape } from './drape.js';
 import { SCENES } from './story.js';
 import { PALETTES } from '../story.js';
 import { store, emit } from '../store.js';
@@ -18,6 +19,7 @@ function ensure(i) {
   if (i < 0 || i >= N) return null;
   if (!pending[i]) {
     const id = SCENES[i].id;
+    loadDrape(id);
     pending[i] = queue = queue.then(async () => {
       E.startBuild(id);
       await builders[id]();
@@ -26,6 +28,8 @@ function ensure(i) {
       r.head = r.hero ? E.boneAt(r.hero, 'head', [0, 0.06, 0.06]) : null;
       r.heart = r.hero ? E.boneAt(r.hero, 'spine_03', [0.03, -0.04, 0.1]) : null;
       r.motion = M.attach(r);
+      await hang(r);
+      E.settle(r);
       recs[i] = r;
       return r;
     });
@@ -97,7 +101,7 @@ export async function createStage({ canvas, veil, mobile }) {
   addEventListener('resize', resize);
 
   E.onProgress(f => { store.loadProgress = Math.round(f * 70); emit(); });
-  await Promise.all([E.loadPeople(!mobile), E.loadPoses(), M.loadMotion()]);
+  await Promise.all([E.loadPeople(), E.loadPoses(), M.loadMotion()]);
   M.prepareWalk();
   store.loadProgress = 80; emit();
   const start = Math.min(N - 1, Math.max(0, Math.round(store.progress)));
@@ -152,7 +156,7 @@ export async function createStage({ canvas, veil, mobile }) {
       const W = canvas.clientWidth, H = canvas.clientHeight;
       const side = portrait ? 0 : (s.side ?? (s.final ? 0 : 0.13));
       // on tall screens the text sits on top: lower the picture instead
-      const down = portrait && !s.title && !s.final ? 0.12 : 0;
+      const down = portrait && !s.title && !s.final ? (s.down ?? 0.12) : 0;
       const glide = 1 - Math.exp(-dt * 4);
       sideNow += (side - sideNow) * glide;
       downNow += (down - downNow) * glide;

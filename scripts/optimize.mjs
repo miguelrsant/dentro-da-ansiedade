@@ -1,5 +1,5 @@
 // Compresses the baked characters (assets-src/raw/*.glb) into public/models/*.glb.
-// Usage: node scripts/optimize.mjs
+// Usage: node scripts/optimize.mjs [source folder] [name ...]
 import { NodeIO } from '@gltf-transform/core';
 import { ALL_EXTENSIONS } from '@gltf-transform/extensions';
 import { dedup, prune, resample, quantize, meshopt, weld } from '@gltf-transform/functions';
@@ -59,35 +59,28 @@ function positionGroups(P) {
   return { gid, count };
 }
 
-// Gives the scans the reference's polished look: skin gets very smooth normals so faces read as glass,
-// hair a little, and clothes keep theirs (their folds come from the detail texture now). The baked AO
-// is softened. Vertex colours from the bake: r, g = AO, b = skin, a = hair.
+// Softens the baked AO, which is per vertex and comes out blotchy. The normals stay as scanned: the people's normal
+// maps were made for them. Vertex colours: r, g = AO, b = how loose the cloth hangs, a = 1 on the eyeballs.
 function polish() {
   return doc => {
     for (const mesh of doc.getRoot().listMeshes()) for (const prim of mesh.listPrimitives()) {
-      const N = prim.getAttribute('NORMAL'), C = prim.getAttribute('COLOR_0'), I = prim.getIndices(), P = prim.getAttribute('POSITION');
-      if (!N || !C || !I) continue;
-      const n = N.getCount(), { gid, count } = positionGroups(P);
+      const C = prim.getAttribute('COLOR_0'), I = prim.getIndices(), P = prim.getAttribute('POSITION');
+      if (!C || !I) continue;
+      const n = P.getCount(), { gid, count } = positionGroups(P);
       const idx = Uint32Array.from(I.getArray(), i => gid[i]);
-      const nrm = new Float32Array(count * 3), ao = new Float32Array(count * 2), wSkin = new Float32Array(count), all = new Float32Array(count).fill(1), cnt = new Float32Array(count);
-      const c = [], v = [];
+      const ao = new Float32Array(count * 2), all = new Float32Array(count).fill(1), cnt = new Float32Array(count);
+      const c = [];
       for (let i = 0; i < n; i++) {
         const g = gid[i];
-        N.getElement(i, v); for (let k = 0; k < 3; k++) nrm[g * 3 + k] += v[k];
         C.getElement(i, c); ao[g * 2] += c[0]; ao[g * 2 + 1] += c[1];
-        wSkin[g] += Math.max(c[2], c[3] * 0.3);
         cnt[g]++;
       }
       for (let g = 0; g < count; g++) {
-        const l = Math.hypot(nrm[g * 3], nrm[g * 3 + 1], nrm[g * 3 + 2]) || 1;
-        for (let k = 0; k < 3; k++) nrm[g * 3 + k] /= l;
-        ao[g * 2] /= cnt[g]; ao[g * 2 + 1] /= cnt[g]; wSkin[g] /= cnt[g];
+        ao[g * 2] /= cnt[g]; ao[g * 2 + 1] /= cnt[g];
       }
-      const out = smoothField(nrm, 3, idx, wSkin, 6, true);
       const aoS = smoothField(ao, 2, idx, all, 3, false);
       for (let i = 0; i < n; i++) {
         const g = gid[i];
-        N.setElement(i, [out[g * 3], out[g * 3 + 1], out[g * 3 + 2]]);
         C.getElement(i, c); c[0] = aoS[g * 2]; c[1] = aoS[g * 2 + 1]; C.setElement(i, c);
       }
     }
@@ -97,10 +90,11 @@ function polish() {
 await MeshoptEncoder.ready;
 await MeshoptDecoder.ready;
 const io = new NodeIO().registerExtensions(ALL_EXTENSIONS).registerDependencies({ 'meshopt.encoder': MeshoptEncoder, 'meshopt.decoder': MeshoptDecoder });
-const src = 'assets-src/raw', dst = 'public/models';
+const src = process.argv[2] || 'assets-src/raw', only = process.argv.slice(3), dst = 'public/models';
 fs.mkdirSync(dst, { recursive: true });
-for (const f of fs.readdirSync(src).filter(f => f.endsWith('.glb'))) {
+for (const f of fs.readdirSync(src).filter(f => f.endsWith('.glb') && (!only.length || only.includes(f.slice(0, -4))))) {
   const doc = await io.read(path.join(src, f));
+  const prim = doc.getRoot().listMeshes()[0].listPrimitives()[0], before = prim.getAttribute('POSITION').getArray().slice();
   // the baked material only carries vertex colours; the detail textures are loaded separately
   for (const m of doc.getRoot().listMaterials()) { m.setBaseColorTexture(null); m.setNormalTexture(null); }
   await doc.transform(
@@ -109,9 +103,17 @@ for (const f of fs.readdirSync(src).filter(f => f.endsWith('.glb'))) {
     resample({ tolerance: 0.0005 }),
     dedup(),
     prune({ keepAttributes: true }),
-    quantize({ quantizePosition: 14, quantizeNormal: 10, quantizeTexcoord: 14, quantizeColor: 8, quantizeWeight: 8 }),
+    quantize({ pattern: /^(POSITION|NORMAL|TEXCOORD|COLOR|JOINTS|WEIGHTS)(_\d+)?$/, quantizePosition: 14, quantizeNormal: 10, quantizeTexcoord: 14, quantizeColor: 8, quantizeWeight: 8 }),
     meshopt({ encoder: MeshoptEncoder, level: 'high' }),
   );
+  // the cloth of each pose (scripts/cloth) is stored point by point: note the order the points ended up in, and the scale
+  const SRC = prim.getAttribute('_SRC');
+  if (SRC) {
+    const P = prim.getAttribute('POSITION'), order = Array.from(SRC.getArray(), Math.round), a = [], range = [0, 0, 0].map(() => [Infinity, -Infinity, Infinity, -Infinity]);
+    order.forEach((s, i) => { P.getElement(i, a); for (let k = 0; k < 3; k++) { const r = range[k], b = before[s * 3 + k]; r[0] = Math.min(r[0], a[k]); r[1] = Math.max(r[1], a[k]); r[2] = Math.min(r[2], b); r[3] = Math.max(r[3], b); } });
+    fs.writeFileSync(path.join(src, f.replace('.glb', '.order.json')), JSON.stringify({ perUnit: (range[0][3] - range[0][2]) / (range[0][1] - range[0][0]), order }));
+    prim.setAttribute('_SRC', null); SRC.dispose();
+  }
   const out = path.join(dst, f);
   await io.write(out, doc);
   console.log(f, (fs.statSync(path.join(src, f)).size / 1024).toFixed(0) + 'KB ->', (fs.statSync(out).size / 1024).toFixed(0) + 'KB');
