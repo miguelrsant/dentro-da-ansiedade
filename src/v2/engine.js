@@ -148,7 +148,7 @@ const shadowCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.5, 40);
 shadowCam.layers.set(1);
 const depthMat = new THREE.ShaderMaterial({
   side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2,
-  uniforms: { uStride: { value: new THREE.Vector4(0, 0, 0, 0) } },
+  uniforms: { uStride: { value: new THREE.Vector4(0, 0, 0, 0) }, uWorn: { value: 1 } },
   vertexShader: personVertexPars + 'void main(){\n#include <skinbase_vertex>\nvec3 transformed = clothPlace();\n#include <skinning_vertex>\ngl_Position = projectionMatrix * modelViewMatrix * vec4(transformed, 1.0); }',
   fragmentShader: 'void main(){ gl_FragColor = vec4(1.0); }',
 });
@@ -306,6 +306,7 @@ const STILL = new THREE.Vector4(0, 0, 0, 0); // (a bare Vector4 has w = 1)
 function stir(_, __, ___, geometry, material) {
   const p = this.userData.person, u = material.uniforms;
   u.uStride.value = geometry.attributes.aSwing0 ? p.swing : STILL;
+  u.uWorn.value = p.worn;
   if (u.uAir) u.uAir.value = p.air;
   material.uniformsNeedUpdate = true;
 }
@@ -322,7 +323,7 @@ export function person(name, { pos = [0, 0, 0], heading = 0, walkAt = null } = {
   const root = new THREE.Group();
   const model = SkeletonUtils.clone(models[name].scene);
   root.add(model);
-  const bones = {}, p = { root, model, bones, name, walkAt, pos: [...pos], heading, swing: new THREE.Vector4(0, 0, 0, 0), air: new THREE.Vector4(0, 0, 0, 0) };
+  const bones = {}, p = { root, model, bones, name, walkAt, pos: [...pos], heading, swing: new THREE.Vector4(0, 0, 0, 0), air: new THREE.Vector4(0, 0, 0, 0), worn: 1 };
   model.traverse(o => {
     if (o.isSkinnedMesh) { o.material = mats[name]; o.frustumCulled = false; o.userData = { person: p }; o.onBeforeRender = stir; o.skeleton.update = once; }
     if (o.isBone) {

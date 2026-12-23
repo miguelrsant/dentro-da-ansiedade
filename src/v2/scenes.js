@@ -26,13 +26,16 @@ export function look(env, fig = 'blue', extra = {}) {
   const p = PALETTES[env], f = FIG[fig];
   return {
     ...f,
+    // everybody wears the colours of the place: their clothes and skin run through the same shades as its walls, and only
+    // the hair keeps the full blue (and stays darker than the rest)
+    uColorDark: mixHex(f.uColorDark, p.mid, 0.3), uColorBright: mixHex(f.uColorBright, mixHex(p.near, '#ffffff', 0.35), 0.45),
+    uHairDark: f.uColorDark, uHairBright: f.uColorBright,
     uBgNear: p.near, uBgMid: p.mid, uBgFar: p.far,
     uPropDark: mixHex(f.uColorDark, p.mid, 0.45), uPropBright: mixHex(p.near, '#ffffff', 0.22),
-    // skin in the same family: near white in the light, a pink-lavender between, violet in the shade
-    uSkinBright: mixHex(mixHex(p.near, '#ffffff', 0.72), f.uColorFresnel, 0.07),
-    uSkinMid: mixHex(mixHex(f.uColorBright, f.uColorFresnel, 0.34), p.near, 0.2),
-    uSkinDeep: mixHex(mixHex(f.uColorDark, f.uColorFresnel, 0.2), '#000000', 0.42),
-    uRim: 0.95, uSatin: 0.6,
+    uSkinBright: mixHex(mixHex(p.near, '#ffffff', 0.6), f.uColorFresnel, 0.05),
+    uSkinMid: mixHex(mixHex(f.uColorBright, f.uColorFresnel, 0.24), p.near, 0.42),
+    uSkinDeep: mixHex(mixHex(mixHex(f.uColorDark, p.mid, 0.2), f.uColorFresnel, 0.14), '#000000', 0.36),
+    uRim: 0.95, uSatin: 0.6, uLight: 1, uWash: 0.5,
     ...extra,
   };
 }
@@ -226,6 +229,10 @@ function palmOf(p, s) {
 }
 // A mug held round its body: upright, its side against the palm, the handle turned out past the thumb.
 function mugIn(p, s, { r = 0.039, h = 0.094, gap = 0.021, tone = 0.25 } = {}) {
+  if (s === 'both') { // between two hands, where both palms say it is; no handle to see
+    const [a, b] = ['l', 'r'].map(q => { const { c, n } = palmOf(p, q); return c.clone().addScaledVector(n.clone().setY(0).normalize(), r + gap); });
+    return solid(currentBuild().group, cyl(r, h, 28), { pos: a.lerp(b, 0.5).toArray(), tone });
+  }
   const { c, n, fwd } = palmOf(p, s);
   const flat = n.clone().setY(0).normalize();
   const at = c.clone().addScaledVector(flat, r + gap);
@@ -412,10 +419,9 @@ export async function s02() {
   bedroom({ duvet: 0 });
   // he sits on the bare edge of the mattress; the duvet he threw off lies rumpled on the far side
   bedclothes(cloth, () => { bedPillows(); duvet(rumple({ x0: -0.1, x1: 0.78, z0: -1.52, z1: -0.25, seed: 4 }), { ...MATTRESS, x0: -0.2, z0: -1.6 }); });
-  // the phone gripped in his right hand in front of his chest: it rests on his fingers, the thumb comes round over
-  // the screen, the screen turned to his face; the left hand rests on his thigh
-  const hero = person(HERO, { pose: { ...seated('sitPhoneOne', 0.535), arm_r: { rel: [-0.06, 0.3, 0.3], pole: [-0.8, -1, -0.2] }, hand_r: { aim: [0.86, 0.3, 0.4], palm: [0.01, 0.79, -0.61] }, curl_r: 50, grip_r: [0.05, 0.3, 1.6] }, pos: [-0.52, 0, -0.85], heading: -90 * D2R });
-  const at = phoneIn(hero, 'r', { glow: 0.6 }).position;
+  // bent over the phone in both hands, his forearms on his thighs
+  const hero = person(HERO, { pos: [-0.52, 0, -0.85], heading: -90 * D2R });
+  const at = phoneIn(hero, 'r', { glow: 0.6, tilt: 26 }).position;
   glowOn(HERO, at, 0.06, 0.18);
   shoot({ pos: [-2.15, 1.35, 0.55], target: [-0.75, 0.95, -0.85], fov: 34, range: 0.9, bokeh: 4 });
 }
@@ -425,7 +431,7 @@ export async function s11() {
   const hero = fit(HERO, { pose: 'lieSide', pos: [-0.06, 0.5, -1.22] });
   bedclothes(cloth, () => { bedPillows(hero); duvet(under(hero, -1.3, /(arm|hand|thumb|index|middle|ring|pinky)/), { ...MATTRESS, z0: -1.3 }); });
   const head = boneAt(hero, 'head', [0, 0.05, 0.09]);
-  const at = phoneIn(hero, 'r', { glow: 0.8 }).position;
+  const at = phoneIn(hero, 'l', { glow: 0.8, tilt: -40 }).position;
   glowOn(HERO, at, 0.45, 0.28, '#bfe9ff');
   const cam = V3(-1.48, 1.85, -0.7);
   shoot({ pos: cam.toArray(), target: [-0.18, 0.7, -1.6], fov: 34, focus: cam.distanceTo(head), range: 0.8, bokeh: 4.5 });
@@ -452,7 +458,7 @@ export async function s03() {
   P(g, 'painted_wooden_chair_01', { pos: [1.95, 0, 1.05], rot: -150 });
   P(g, 'potted_plant_02', { pos: [-2.1, 0, 1.4] });
   const hero = fit(HERO, { pose: 'mugOne', pos: [0.15, 0, -1.3], heading: 12 * D2R });
-  mugIn(hero, 'r');
+  mugIn(hero, 'both');
   shoot({ pos: [1.85, 1.6, 2.55], target: [0.05, 1.02, -1.0], fov: 34, range: 1.0, bokeh: 3.5 });
 }
 
@@ -501,7 +507,7 @@ function trafficLight(g, { pos, rot = 0 }) {
   return t;
 }
 export async function s04() {
-  await begin('dusk', ['street_lamp_01', 'planter_box_01']);
+  await begin('dusk', ['street_lamp_01', 'planter_box_01'], 'blue', { uLight: 1.16, uWash: 0.75 }); // (seen from afar, everybody lighter, as the street is)
   const g = group();
   // a street running away from the camera, crossed by a zebra crossing; he stands still in the middle of it
   box(g, [60, 0.03, 120], { pos: [0, -0.027, -40], r: 0.01, tone: -0.02 });
@@ -563,7 +569,7 @@ export async function s05() {
   for (const [side, seats] of [[-1, seatsL], [1, seatsR]]) {
     for (const [n, p, z] of seats) {
       const who = fit(n, { pose: seated(p, 0.44), pos: [side * (W / 2 - 0.3), 0, z], heading: -side * 90 * D2R });
-      if (p === 'sitPhoneOne') phoneIn(who, 'r', { glow: 0.4 });
+      if (p === 'sitPhoneOne') phoneIn(who, 'r', { glow: 0.4, tilt: n === 'eric' ? 26 : 0 }); // Eric holds his in both hands
     }
   }
   phoneIn(fit('eric', { pose: 'phoneOne', pos: [-0.45, 0, -2.6], heading: 160 * D2R }), 'r', { glow: 0.4 });
@@ -631,7 +637,7 @@ export async function s07() {
   const hero = officePeople({ heroLook: MONITOR });
   const head = boneAt(hero, 'head', [0, 0.06, 0.08]);
   glowOn(HERO, V3(-2.1, 0.95, -0.7), 0.16, 0.42, '#e9f1ff');
-  // from beside his screen: his face, the fist at his mouth, the edge of the monitor he is staring at
+  // from beside his screen: his face, his head propped on his hand, the edge of the monitor he is staring at
   const cam = head.clone().add(V3(-0.93, 0.0, 0.42));
   shoot({ pos: cam.toArray(), target: head.clone().add(V3(-0.02, -0.07, -0.02)).toArray(), fov: 34, focus: cam.distanceTo(head), range: 0.45, bokeh: 6 });
 }
@@ -652,15 +658,13 @@ export async function s08() {
   P(g, 'potted_plant_01', { pos: [-3.0, 0, -2.4] });
   P(g, 'office_notepads', { pos: [-0.35, 0.76, -0.2], scale: 0.4 });
   P(g, 'binder_notebook', { pos: [0.3, 0.76, 1.0], rot: 30 });
-  const hero = fit(HERO, { pose: 'present', pos: [-0.7, 0, -2.3], heading: 18 * D2R, lookAt: [0, 1.1, 0.4] });
-  const eyes = boneAt(hero, 'head', [0, 0.06, 0.08]).toArray();
-  // chairs turned a little towards the screen end, heads on him; arms on the table, or hands in the lap
-  const seats = [['carla', -1, -0.85], ['eric', -1, 0.35], ['claudia', -1, 1.55], ['sophia', 1, -0.85], ['manuel', 1, 0.35]];
-  for (const [n, side, z] of seats) {
-    const x = side * 0.9, rot = side < 0 ? 90 + 32 : -90 - 32;
+  const hero = person(HERO, { pos: [-0.7, 0, -2.3], heading: 18 * D2R });
+  // chairs turned a little towards the screen end; each listens in their own way (arms on the table, chin on a hand, sitting back)
+  const seats = [['carla', -1, -0.85, 50], ['eric', -1, 0.35, 28], ['claudia', -1, 1.55, 32], ['sophia', 1, -0.85, 40], ['manuel', 1, 0.35, 32]];
+  for (const [n, side, z, turn] of seats) {
+    const x = side * 0.9, rot = side * (-90 - turn);
     officeChair(g, { pos: [x, 0, z], rot });
-    const pose = n === 'claudia' ? 'sitRest' : side < 0 ? 'meetR' : 'meetL';
-    fit(n, { pose: seated(pose, 0.46), pos: [x, 0, z], heading: rot * D2R, lookAt: eyes }, { props: true });
+    person(n, { pos: [x, 0, z], heading: rot * D2R });
   }
   officeChair(g, { pos: [0.9, 0, 1.55], rot: -90 - 10 });
   statue('dennis', { pos: [2.3, 0, -1.7], heading: -100 * D2R });
@@ -699,7 +703,8 @@ export async function s10() {
   P(g, 'potted_plant_02', { pos: [-2.6, 0, -2.0] });
   const top = 0.75;
   const EZ = -0.44; // the father's place at the head of the table, off its middle so the brother doesn't hide him
-  for (const [x, z] of [[-0.55, -0.62], [0.55, -0.62], [-0.55, 0.02], [0.55, 0.02], [-0.85, EZ]]) solid(g, cyl(0.12, 0.012, 24), { pos: [x * (x === -0.85 ? 1 : 1), top + 0.006, z], tone: 0.3 });
+  // (his plate pushed away)
+  for (const [x, z] of [[-0.52, -0.6], [0.52, -0.45], [-0.5, 0.02], [0.55, 0.02], [-0.76, EZ + 0.08]]) solid(g, cyl(0.12, 0.012, 24), { pos: [x, top + 0.006, z], tone: 0.3 });
   const mg = [-0.27, 0.15]; // the brother's glass, by his right hand
   for (const [x, z] of [[-0.3, -0.47], [0.76, -0.56], mg, [0.75, 0.0]]) solid(g, cyl(0.035, 0.12, 16), { pos: [x, top + 0.06, z], tone: 0.35 });
   solid(g, cyl(0.17, 0.1, 24, 0.12), { pos: [0.1, top + 0.05, -0.3], tone: 0.2 });
@@ -739,11 +744,10 @@ export async function s12() {
   P(g, 'potted_plant_02', { pos: [2.2, 0, -0.4] });
   P(g, 'steel_frame_shelves_01', { pos: [1.85, 0, -2.05], scale: 0.085 });
   box(g, [2.8, 0.012, 1.9], { pos: [0, 0, -0.5], r: 0.006, tone: 0.12 });
-  // he sits back on the sofa, hands on his knees, his head down and turned a little towards her
-  const hero = fit(HERO, { pose: { ...seated('sitRest', 0.4, -0.1), spine_01: { rot: [8, 0, 0] }, spine_02: { rot: [5, 0, 0] }, neck: { rot: [22, 6, 0] }, head: { rot: [16, 8, 0] }, arm_l: { rel: [0.14, 0.11, 0.38], pole: [0.6, -0.4, -1] }, arm_r: { rel: [-0.14, 0.11, 0.38], pole: [-0.6, -0.4, -1] } }, pos: [-0.52, 0, -1.6], heading: 16 * D2R });
-  // his friend sits back on the sofa, upright and turned to him, feet on the floor, hands resting on her thighs
-  // her feet well out past the seat's front, so her shins slope forward clear of it
-  fit('carla', { pose: { ...seated('sitNeat', 0.41, -0.1), spine_01: { rot: [-5, -8, 0] }, spine_02: { rot: [-5, -8, 0] }, leg_l: { to: [0.1, 0, 0.5], pole: [0.1, 0.3, 1] }, leg_r: { to: [-0.09, 0, 0.5], pole: [-0.1, 0.3, 1] } }, pos: [0.55, 0, -1.52], heading: -28 * D2R, lookAt: boneAt(hero, 'head').toArray() });
+  // he sits hunched over the mug she made him, both hands round it; she has sat down close, turned to him, a hand on his back
+  const hero = person(HERO, { pos: [-0.52, 0, -1.6], heading: 16 * D2R });
+  mugIn(hero, 'both');
+  person('carla', { pos: [0.55, 0, -1.52], heading: -28 * D2R });
   glowOn(HERO, heart(hero), 0.25, 0.13, '#ffd7c4');
   const cam = V3(1.35, 1.3, 1.75);
   shoot({ pos: cam.toArray(), target: [-0.05, 0.82, -1.5], fov: 34, focus: cam.distanceTo(boneAt(hero, 'head')), range: 1.2, bokeh: 3.5 });
@@ -764,15 +768,9 @@ export async function s13() {
   P(g, 'steel_frame_shelves_01', { pos: [2.1, 0, -2.0], scale: 0.085 });
   P(g, 'wall_clock', { pos: [1.3, 1.95, -2.38] });
   box(g, [3.2, 0.012, 2.4], { pos: [0, 0, -0.6], r: 0.006, tone: 0.12 });
-  // he sits forward, forearms on his thighs, hands loosely together; she sits upright, knees together, a notebook
-  // on her lap under her hands
-  // he sits back in the armchair, hands resting on his thighs, and looks at her
-  // sunk into the soft cushion (4-5 cm under the hips, as a body sinks into it; higher read as perched on top), the feet brought in to match
-  const hero = fit(HERO, { pose: { ...seated('sitRest', 0.43, -0.11), flat: true, leg_l: { to: [0.13, 0, 0.44] }, leg_r: { to: [-0.12, 0, 0.43] }, neck: { rot: [4, 0, 0] }, head: { rot: [2, 0, 0] } }, pos: [-0.8, 0, -0.65], heading: 50 * D2R, lookAt: [0.75, 0.8, -0.75] });
-  const neat = seated('sitNeat', 0.48, -0.1);
-  const t = fit('claudia', { pose: { ...neat, spine_01: { rot: [-5, 0, 0] }, spine_02: { rot: [-5, 0, 0] }, arm_l: { ...neat.arm_l, rel: [0.11, 0.142, 0.3] }, arm_r: { ...neat.arm_r, rel: [-0.1, 0.142, 0.3] },
-    // the hands lie flat on the notebook
-    hand_l: { aim: [-0.25, -0.1, 1], palm: [0.05, -1, -0.1] }, hand_r: { aim: [0.25, -0.1, 1], palm: [-0.05, -1, -0.1] }, curl_l: 10, curl_r: 10 }, pos: [0.9, 0, -0.8], heading: -55 * D2R, lookAt: boneAt(hero, 'head', [0, 0.06, 0.08]).toArray() });
+  // he leans forward, forearms on his thighs, listening; she sits back, a notebook on her lap, and explains with one hand
+  const hero = person(HERO, { pos: [-0.8, 0, -0.65], heading: 50 * D2R });
+  const t = person('claudia', { pos: [0.9, 0, -0.8], heading: -55 * D2R });
   const lap = palmOf(t, 'l').c.lerp(palmOf(t, 'r').c, 0.5);
   // the prop file holds an open and a closed binder side by side: only the open one, on her lap
   const nb = P(scene, 'binder_notebook', { pos: [lap.x, 0, lap.z], rot: -55, scale: 0.62 });
@@ -812,8 +810,10 @@ export async function s15() {
   bench(g, { pos: [-2.2, 0, -8.0], rot: 90 });
   P(g, 'street_lamp_01', { pos: [2.1, 0, -6.2] });
   P(g, 'street_lamp_01', { pos: [-2.1, 0, -1.0] });
-  person(HERO, { walkAt: 0.55, pos: [-0.45, 0, 0], heading: 180 * D2R });
-  statue('fabienne', { pos: [0.45, 0, -0.2], heading: 175 * D2R });
+  // he comes up the path and turns in to the two of them: his sister, facing him, with her boy in her arms between them
+  // (built where he stops; motion.js walks him there)
+  person(HERO, { pos: [-0.14, 0, -0.08], heading: 104 * D2R });
+  statue('fabienne', { pos: [0.4, 0, -0.26], heading: -72 * D2R });
   person('carla', { walkAt: 1.6, pos: [-0.3, 0, -6.5], heading: 0 });
   // two on the far bench, sitting upright, hands on their thighs
   fit('eric', { pose: seated('sitRest', 0.45, 0), pos: [-2.05, 0, -7.7], heading: 90 * D2R });
@@ -825,7 +825,7 @@ export async function s15() {
 // 16. You are not alone: everyone around him.
 export async function s16() {
   await begin('lavender', []);
-  const ring = [['carla', 0.64, -0.1], ['sophia', -0.78, 0.0], ['eric', -1.45, -0.85], ['manuel', 1.35, -0.45], ['claudia', 0.45, -1.3], ['dennis', -0.6, -1.85], ['mei', 2.15, -1.6], ['fabienne', -2.2, -1.9]];
+  const ring = [['carla', 0.64, -0.1], ['sophia', -0.6, -0.04], ['eric', -1.45, -0.85], ['manuel', 1.35, -0.45], ['claudia', 0.45, -1.3], ['dennis', -0.6, -1.85], ['mei', 2.15, -1.6], ['fabienne', -2.2, -1.9]];
   const hero = person(HERO, { pose: 'armsDown', pos: [0, 0, 0], heading: 0 });
   const eyes = boneAt(hero, 'head', [0, 0.06, 0.08]).toArray();
   for (const [n, x, z] of ring) {

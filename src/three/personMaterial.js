@@ -24,8 +24,9 @@ attribute vec4 aSwing3;
 attribute vec4 aSwing4;
 attribute vec4 aSwing5;
 uniform vec4 uStride;   // cosine and sine of the stride's phase and of twice it (0 = not walking)
+uniform float uWorn;    // how far the clothes have settled into this pose (below 1 only while somebody walks up to it)
 vec3 clothPlace() {
-  return position + aDrape.xyz * 0.25 + mat4x3(aSwing0.xyz, aSwing1.xyz, aSwing2.xyz, aSwing3.xyz) * uStride * 0.06;
+  return position + aDrape.xyz * (0.25 * uWorn) + mat4x3(aSwing0.xyz, aSwing1.xyz, aSwing2.xyz, aSwing3.xyz) * uStride * 0.06;
 }
 `;
 
@@ -48,11 +49,12 @@ varying vec2 vUv;
 void main() {
   vUv = uv;
   #include <beginnormal_vertex>
-  if (dot(aFold.xyz, aFold.xyz) > 0.1) objectNormal = aFold.xyz;
+  if (dot(aFold.xyz, aFold.xyz) > 0.1) objectNormal = mix(objectNormal, aFold.xyz, uWorn);
   objectNormal = normalize(objectNormal + mat4x3(vec3(aSwing0.w, aSwing1.w, aSwing2.w), vec3(aSwing3.w, aSwing4.xy), vec3(aSwing4.zw, aSwing5.x), aSwing5.yzw) * uStride);
   vec3 cloth = clothPlace();
   vHair = uCrownDir * (position - uCrown);
-  float stir = (aFold.w > 0.5 ? color.b : -aFold.w) * uAir.z;
+  float posed = aFold.w > 0.5 ? 0.0 : uWorn; // 0 = no pose of its own to hang in
+  float stir = mix(color.b, -aFold.w, posed) * uAir.z;
   if (stir > 0.0) {
     const vec3 A = vec3(14.0, -34.0, 12.0), B = vec3(-17.0, -12.0, 15.0);
     vec2 ph = vec2(dot(cloth, A), dot(cloth, B)) + uAir.xy;
@@ -78,7 +80,7 @@ void main() {
   vViewPosition = -mvPosition.xyz;
   vWorldPosition = worldPosition.xyz;
   vViewNormal = normalize(transformedNormal);
-  vAo = pow(clamp(mix(color.g, mix(aDrape.w, color.r, step(0.5, aFold.w)), uAoMix), 0.0, 1.0), uAoPow);
+  vAo = pow(clamp(mix(color.g, mix(color.r, aDrape.w, posed), uAoMix), 0.0, 1.0), uAoPow);
   vEye = color.a;
 }
 `;
@@ -87,6 +89,9 @@ const fragmentShader = /* glsl */ `
 uniform vec3 uColorDark;
 uniform vec3 uColorBright;
 uniform vec3 uColorFresnel;
+uniform vec3 uHairDark;
+uniform vec3 uHairBright;
+uniform float uWash; // how light the darkest cloth is: 0 = as the scan, 1 = all cloth alike
 uniform vec3 uSkinDeep;
 uniform vec3 uSkinMid;
 uniform vec3 uSkinBright;
@@ -183,7 +188,7 @@ void main() {
   float ndl = dot(N, uKeyDir);
   float shade = keyShadow(vWorldPosition, N0);
   float sky = 0.5 + 0.5 * N.y;
-  float ao = vAo * (gl_FrontFacing ? 1.0 : 0.3); // the inside of a sleeve or a hem
+  float ao = vAo * (gl_FrontFacing ? 1.0 : 0.55); // the inside of a sleeve or a hem
   float edge = 1.0 - clamp(abs(dot(N, V)), 0.0, 1.0); // 0 facing the camera, 1 at the silhouette
   vec3 H = normalize(uKeyDir + V);
   float ndh = max(0.0, dot(N, H));
@@ -196,7 +201,7 @@ void main() {
   // clothes: matt cloth, dark in the folds, a soft fuzz of light on the edges
   float wrapC = clamp((ndl + 0.30) / 1.30, 0.0, 1.0);
   float lightC = (0.24 + 0.24 * sky) * ao * mix(0.55, 1.0, crease) + (0.86 * wrapC * mix(0.12, 1.0, shade) * mix(0.6, 1.0, ao)) * mix(0.72, 1.0, crease);
-  float tC = (0.16 + 0.98 * value) * lightC * uLight * (1.0 + 0.16 * ridge);
+  float tC = (0.16 + 0.98 * mix(value, 0.62, uWash)) * lightC * uLight * (1.0 + 0.16 * ridge);
   vec3 color = ramp3(deep, uColorDark, uColorBright, tC, 0.34);
   color = mix(color, vec3(1.0), smoothstep(0.9, 1.4, tC) * 0.55);
   color += uColorBright * pow(edge, 3.0) * 0.14 * (0.4 + value) * ao;
@@ -209,10 +214,11 @@ void main() {
   float ndlH = dot(NH, uKeyDir), creaseH = mix(mix(0.6, 0.93, scalp), 1.0, crease);
   float wrapH = clamp((ndlH + 0.4) / 1.4, 0.0, 1.0);
   float tH = valueH * ((0.3 + 0.3 * (0.5 + 0.5 * NH.y)) * ao + 0.95 * wrapH * mix(0.2, 1.0, shade)) * creaseH * (1.0 + 0.35 * ridge * (1.0 - scalp)) * uLight;
-  vec3 colorH = ramp3(deep * 0.72, mix(deep, uColorDark, 0.9), uColorBright, tH, 0.36);
+  vec3 deepH = uHairDark * vec3(0.46, 0.44, 0.66);
+  vec3 colorH = ramp3(deepH * 0.62, mix(deepH, uHairDark, 0.68), mix(uHairDark, uHairBright, 0.82), tH, 0.4);
   vec3 fall = mix(vec3(0.0, 1.0, 0.0), safeNormalize(vAxis), scalp), T = safeNormalize(fall - NH * dot(NH, fall));
   float dth = dot(T, H) + (valueH - 0.35) * 0.35;
-  colorH += mix(uColorBright, vec3(1.0), 0.35) * pow(max(0.0, 1.0 - dth * dth), 42.0) * 0.4 * (0.3 + 1.2 * valueH) * shade * ao * creaseH;
+  colorH += mix(uHairBright, vec3(1.0), 0.35) * pow(max(0.0, 1.0 - dth * dth), 42.0) * 0.4 * (0.3 + 1.2 * valueH) * shade * ao * creaseH;
   color = mix(color, colorH, hair / max(1.0 - skin, 1e-3));
 
   // skin: light goes a little way in and comes out pink where the shadow starts
@@ -260,6 +266,9 @@ export function createSharedUniforms() {
     uColorDark: { value: new THREE.Color('#4a55d8') },
     uColorBright: { value: new THREE.Color('#9fb0ff') },
     uColorFresnel: { value: new THREE.Color('#ff8fd8') },
+    uHairDark: { value: new THREE.Color('#4a55d8') },
+    uHairBright: { value: new THREE.Color('#9fb0ff') },
+    uWash: { value: 0.5 },
     uSkinDeep: { value: new THREE.Color('#5a49a8') },
     uSkinMid: { value: new THREE.Color('#c3a9ea') },
     uSkinBright: { value: new THREE.Color('#f4e8fb') },
@@ -290,6 +299,7 @@ export function createPersonMaterial(shared, own = {}) {
   const uniforms = {
     ...shared,
     uStride: { value: new THREE.Vector4(0, 0, 0, 0) },
+    uWorn: { value: 1 },
     uAir: { value: new THREE.Vector4(0, 0, 0, 0) },
     uGlowColor: { value: new THREE.Color('#ffe6f4') },
     uGlowPos: { value: new THREE.Vector3(0, -10, 0) },

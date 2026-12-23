@@ -98,6 +98,7 @@ export async function hang(r) {
   }
   poses.delete(r.id);
   for (const p of r.people) if (p.walks) for (const d of await loadStride(p.name)) dress(p, d.n, g => {
+    if (g.attributes.aDrape) return wearing(g, striding(d)); // somebody who walks up and stays: both, and nobody else's
     if (!walking.has(p.name)) walking.set(p.name, wearing(g, striding(d)));
     return walking.get(p.name);
   });
