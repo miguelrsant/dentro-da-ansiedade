@@ -27,7 +27,11 @@ export function look(env, fig = 'blue', extra = {}) {
     ...f,
     uBgNear: p.near, uBgMid: p.mid, uBgFar: p.far,
     uPropDark: mixHex(f.uColorDark, p.mid, 0.45), uPropBright: mixHex(p.near, '#ffffff', 0.22),
-    uRim: 1.3, uFresnelPow: 1.1, uSatin: 0.55, uSkinBase: 0.7, uSkinAo: 0.45,
+    // skin in the same family: near white in the light, a pink-lavender between, violet in the shade
+    uSkinBright: mixHex(mixHex(p.near, '#ffffff', 0.72), f.uColorFresnel, 0.07),
+    uSkinMid: mixHex(mixHex(f.uColorBright, f.uColorFresnel, 0.34), p.near, 0.2),
+    uSkinDeep: mixHex(mixHex(f.uColorDark, f.uColorFresnel, 0.2), '#000000', 0.42),
+    uRim: 0.95, uSatin: 0.6,
     ...extra,
   };
 }
@@ -40,6 +44,8 @@ function solid(parent, geo, { pos = [0, 0, 0], rot = [0, 0, 0], tone = 0, emissi
   m.position.set(...pos); m.rotation.set(rot[0] * D2R, rot[1] * D2R, rot[2] * D2R);
   parent.add(m); return m;
 }
+// walls and ceilings are cut away for the camera: they take shadows but cast none
+const still = m => { m.userData.noCast = true; return m; };
 const P = (parent, id, o = {}) => { const m = prop(id, o); parent.add(m); return m; };
 const cyl = (r, h, s = 24, r2 = r) => new THREE.CylinderGeometry(r, r2, h, s);
 const ball = r => new THREE.IcosahedronGeometry(r, 3);
@@ -47,10 +53,10 @@ function rng(seed) { return () => { seed |= 0; seed = (seed + 0x6d2b79f5) | 0; l
 
 // A cut-away room: floor slab plus the listed walls. Origin at the floor centre.
 function room(g, { w = 5, d = 4, h = 2.7, walls = ['back', 'left'], t = 0.1, floorTone = 0.05, wallTone = 0.02 } = {}) {
-  box(g, [w, 0.03, d], { pos: [0, -0.027, 0], r: 0.01, tone: floorTone });
-  if (walls.includes('back')) box(g, [w + (walls.includes('left') ? t : 0), h, t], { pos: [walls.includes('left') ? -t / 2 : 0, 0, -d / 2 - t / 2], r: 0.01, tone: wallTone });
-  if (walls.includes('left')) box(g, [t, h, d], { pos: [-w / 2 - t / 2, 0, 0], r: 0.01, tone: wallTone });
-  if (walls.includes('right')) box(g, [t, h, d], { pos: [w / 2 + t / 2, 0, 0], r: 0.01, tone: wallTone });
+  still(box(g, [w, 0.03, d], { pos: [0, -0.027, 0], r: 0.01, tone: floorTone }));
+  if (walls.includes('back')) still(box(g, [w + (walls.includes('left') ? t : 0), h, t], { pos: [walls.includes('left') ? -t / 2 : 0, 0, -d / 2 - t / 2], r: 0.01, tone: wallTone }));
+  if (walls.includes('left')) still(box(g, [t, h, d], { pos: [-w / 2 - t / 2, 0, 0], r: 0.01, tone: wallTone }));
+  if (walls.includes('right')) still(box(g, [t, h, d], { pos: [w / 2 + t / 2, 0, 0], r: 0.01, tone: wallTone }));
 }
 // A window on a wall plane: frame, mullion, sill and a glowing pane. `face`: which way the room side looks.
 function windowPane(g, { pos, w = 1.2, h = 1.3, face = 'z', glow = 0.18, bars = 1 }) {
@@ -64,6 +70,7 @@ function windowPane(g, { pos, w = 1.2, h = 1.3, face = 'z', glow = 0.18, bars = 
   box(wg, [f, h, 0.08], { pos: [w / 2, 0, 0.02], r: 0.01, tone: 0.08 });
   for (let i = 1; i <= bars; i++) box(wg, [0.04, h, 0.06], { pos: [-w / 2 + (w * i) / (bars + 1), 0, 0.02], r: 0.01, tone: 0.08 });
   box(wg, [w + 0.2, 0.04, 0.2], { pos: [0, -0.06, 0.08], r: 0.01, tone: 0.06 });
+  wg.children.forEach(still);
 }
 function bed(g, { w = 1.6, l = 2.05, duvet = 0.6, duvetTop = 0.78, pillows = true } = {}) {
   box(g, [w + 0.06, 0.3, l], { pos: [0, 0.06, 0], r: 0.03, tone: -0.08 });
@@ -253,174 +260,41 @@ function shortCloth(root, k = 0.2) {
     geo.computeVertexNormals(); geo.computeBoundingBox(); geo.computeBoundingSphere();
   });
 }
-// Skin of the hands, without the thumbs (they go over the screen), as world positions
-function fingerSkin(p, roots = false) {
-  let mesh = null; p.root.traverse(o => { if (o.isSkinnedMesh && !mesh) mesh = o; });
-  p.root.updateMatrixWorld(true); mesh.skeleton.update();
-  const g = mesh.geometry, si = g.attributes.skinIndex, sw = g.attributes.skinWeight, out = [];
-  // roots: the palm and the fingers' first segments only (fingers that close round the phone afterwards don't move it)
-  const keep = mesh.skeleton.bones.map(b => /^(hand|index|middle|ring|pinky)/.test(b.name) && !(roots && /_0[23]_/.test(b.name)));
-  for (let i = 0; i < g.attributes.position.count; i++) {
-    let b = 0, w = -1;
-    for (let k = 0; k < 4; k++) if (sw.getComponent(i, k) > w) { w = sw.getComponent(i, k); b = si.getComponent(i, k); }
-    if (keep[b]) out.push(mesh.getVertexPosition(i, V3(0, 0, 0)).applyMatrix4(mesh.matrixWorld));
-  }
-  return out;
-}
-// Turns the phone group g (the body centred on its origin, 9 mm behind it) about its width through the body's
-// centre (about `axis`, in the phone's frame), and slides it along its normal, so that it rests on the fingers under
-// its outline.
-function restOnFingers(p, g, axis, roots = false) {
-  const skin = fingerSkin(p, roots), C = V3(0, 0, -0.009), q0 = g.quaternion.clone();
-  const centre = q => C.clone().applyQuaternion(q0).add(g.position).sub(C.clone().applyQuaternion(q));
-  let best = null;
-  for (let a = -36; a <= 36; a += 2) {
-    const q = q0.clone().multiply(new THREE.Quaternion().setFromAxisAngle(axis, a * D2R)), inv = q.clone().invert();
-    const o = C.clone().applyQuaternion(q).add(centre(q)); // the body's centre, unchanged by the turn
-    let top = -Infinity;
-    for (const v of skin) {
-      const l = v.clone().sub(o).applyQuaternion(inv);
-      if (Math.abs(l.x) < 0.038 && Math.abs(l.y) < 0.074 && l.z > -0.05 && l.z < 0.08) top = Math.max(top, l.z);
+// The park bench: the model's seat is 65 cm up, as high as a bar stool, so it comes down to 42 cm (nobody's feet
+// reached the ground), and its back is stretched to stay as tall as it was; it is also made long enough for two.
+function bench(g, o) {
+  const root = P(g, 'painted_wooden_bench', o);
+  root.scale.x *= 1.22;
+  root.updateMatrixWorld(true);
+  root.traverse(m => {
+    if (!m.isMesh) return;
+    const geo = m.geometry = m.geometry.clone(), a = geo.attributes.position, M = m.matrixWorld, inv = M.clone().invert(), v = V3(0, 0, 0), at = new Float32Array(a.count * 3);
+    for (let i = 0; i < a.count; i++) {
+      v.fromBufferAttribute(a, i).applyMatrix4(M);
+      v.y = v.y <= 0.652 ? v.y * 0.644 : 0.42 + (v.y - 0.652) * 1.95;
+      v.applyMatrix4(inv).toArray(at, i * 3);
     }
-    const lift = top + 0.0045 + 0.001;
-    if (!best || lift < best.lift) best = { a, q, lift, pos: centre(q) };
-  }
-  g.quaternion.copy(best.q);
-  g.position.copy(best.pos).add(V3(0, 0, 1).applyQuaternion(best.q).multiplyScalar(best.lift));
-  g.userData.rest = { tilt: best.a, lift: +(best.lift * 100).toFixed(1) };
+    geo.setAttribute('position', new THREE.BufferAttribute(at, 3));
+    geo.computeVertexNormals(); geo.computeBoundingBox(); geo.computeBoundingSphere();
+  });
+  return root;
 }
-// In one hand the thumb lies over the screen: the thumb's root bone turns towards the screen side, a few degrees at a
-// time, until no thumb skin is inside the phone (within its outline, between its back and 1.5 mm over the screen).
-// `under` (cm) also counts thumb skin that far below the phone's back, so a thumb tucked under it swings the other
-// way, up past its edge, and then its two outer joints bend back down until its pad lies on the screen.
-function liftThumb(p, s, g, under = 0) {
-  let mesh = null; p.root.traverse(o => { if (o.isSkinnedMesh && !mesh) mesh = o; });
-  const bones = mesh.skeleton.bones, bone = k => bones.find(b => b.name === `thumb_0${k}_${s}`), root = bone(1), tip = bone(3);
-  const gi = mesh.geometry, si = gi.attributes.skinIndex, sw = gi.attributes.skinWeight, ids = [];
-  for (let i = 0; i < gi.attributes.position.count; i++) {
-    let b = 0, w = -1;
-    for (let k = 0; k < 4; k++) if (sw.getComponent(i, k) > w) { w = sw.getComponent(i, k); b = si.getComponent(i, k); }
-    if (/^thumb_0[23]/.test(bones[b].name) && bones[b].name.endsWith(s)) ids.push(i);
-  }
-  const inv = g.quaternion.clone().invert(), n = V3(0, 0, 1).applyQuaternion(g.quaternion), v = V3(0, 0, 0);
-  const low = (below = under, over = 0.002) => {
-    p.root.updateMatrixWorld(true); mesh.skeleton.update();
-    for (const i of ids) {
-      mesh.getVertexPosition(i, v).applyMatrix4(mesh.matrixWorld).sub(g.position).applyQuaternion(inv);
-      if (Math.abs(v.x) < 0.037 && Math.abs(v.y) < 0.075 && v.z < over && v.z > -0.0145 - below / 100) return true;
-    }
-    return false;
-  };
-  // turns bone b by deg about the axis that tips the bone→tip line towards (-) or away from (+) the screen normal
-  const turnBy = (b, deg) => {
-    const a = b.getWorldPosition(V3(0, 0, 0)), d = (b === tip ? tip.getWorldPosition(V3(0, 0, 0)).sub(bone(2).getWorldPosition(V3(0, 0, 0))) : tip.getWorldPosition(V3(0, 0, 0)).sub(a));
-    const axis = n.clone().cross(d).normalize(), pq = b.parent.getWorldQuaternion(new THREE.Quaternion());
-    b.quaternion.premultiply(pq.clone().invert().multiply(new THREE.Quaternion().setFromAxisAngle(axis, deg * D2R)).multiply(pq));
-  };
-  let turned = 0;
-  for (; turned < 60; turned += 3) {
-    if (!low()) break;
-    turnBy(root, under ? -3 : 3);
-  }
-  if (under) for (const b of [bone(2), tip]) for (let k = 0; k < 20; k++) {
-    turnBy(b, 3);
-    if (low(0, 0.0007)) { turnBy(b, -3); break; }
-  }
-  p.root.updateMatrixWorld(true);
-  g.userData.thumb = turned;
-}
-// The fingers' fit leaves the thumb out: if the skin round its root still reaches into the phone's back, the phone
-// moves out along its normal until it clears it by half a millimetre.
-function clearThumb(p, s, g) {
-  let mesh = null; p.root.traverse(o => { if (o.isSkinnedMesh && !mesh) mesh = o; });
-  p.root.updateMatrixWorld(true); mesh.skeleton.update();
-  const bones = mesh.skeleton.bones, gi = mesh.geometry, si = gi.attributes.skinIndex, sw = gi.attributes.skinWeight;
-  const inv = g.quaternion.clone().invert(), v = V3(0, 0, 0);
-  let depth = 0;
-  for (let i = 0; i < gi.attributes.position.count; i++) {
-    let b = 0, w = -1;
-    for (let k = 0; k < 4; k++) if (sw.getComponent(i, k) > w) { w = sw.getComponent(i, k); b = si.getComponent(i, k); }
-    if (!/^thumb_0[123]/.test(bones[b].name) || !bones[b].name.endsWith(s)) continue;
-    mesh.getVertexPosition(i, v).applyMatrix4(mesh.matrixWorld).sub(g.position).applyQuaternion(inv);
-    // the body is 9 mm thick, its back 13.5 mm under the group's origin; only skin in its back half pushes
-    if (Math.abs(v.x) < 0.036 && Math.abs(v.y) < 0.074 && v.z > -0.0135 && v.z < -0.009) depth = Math.max(depth, v.z + 0.0135);
-  }
-  if (depth) g.position.addScaledVector(V3(0, 0, 1).applyQuaternion(g.quaternion), depth + 0.0005);
-  g.userData.rest.clear = +(depth * 1000).toFixed(1);
-}
-// A phone held in the hands, its screen turned up towards the eyes: between both palms, or lying across one palm
-// (its top past the index finger, the fingers round one long edge, the thumb over the screen). `slide` (one hand)
-// moves it from the middle of the palm towards the fingers, so that they reach round its far edge in a grip.
-// The fingers close round the phone's far edge: each finger's middle and end joints bend, from where the pose left
-// them (opening first if they already reach into it), until their skin touches the phone; the angles, in degrees,
-// go in g.userData.wrap. Starting from fingers already closed the way this leaves them, it changes nothing.
-function wrapFingers(p, s, g) {
-  let mesh = null; p.root.traverse(o => { if (o.isSkinnedMesh && !mesh) mesh = o; });
-  const bones = mesh.skeleton.bones, gi = mesh.geometry, si = gi.attributes.skinIndex, sw = gi.attributes.skinWeight;
-  const inv = g.quaternion.clone().invert(), v = V3(0, 0, 0), out = {};
-  const { fwd, n } = palmOf(p, s), axis = fwd.clone().cross(n).normalize(); // a positive turn brings a tip round towards the screen
-  const owner = [];
-  for (let i = 0; i < gi.attributes.position.count; i++) {
-    let b = 0, w = -1;
-    for (let k = 0; k < 4; k++) if (sw.getComponent(i, k) > w) { w = sw.getComponent(i, k); b = si.getComponent(i, k); }
-    owner.push(bones[b].name);
-  }
-  for (const f of ['index', 'middle', 'ring', 'pinky']) {
-    const ids = [];
-    owner.forEach((nm, i) => { const m = nm.match(new RegExp(`^${f}_0([23])_${s}$`)); if (m) ids.push([i, +m[1]]); });
-    // skin of joint `from` onwards inside the phone (its outline, from 1 mm behind its back to 1 mm over its screen)
-    const hits = from => {
-      p.root.updateMatrixWorld(true); mesh.skeleton.update();
-      for (const [i, k] of ids) {
-        if (k < from) continue;
-        mesh.getVertexPosition(i, v).applyMatrix4(mesh.matrixWorld).sub(g.position).applyQuaternion(inv);
-        if (Math.abs(v.x) < 0.037 && Math.abs(v.y) < 0.075 && v.z > -0.0145 && v.z < 0.001) return true;
-      }
-      return false;
-    };
-    const turn = (b, deg) => { const pq = b.parent.getWorldQuaternion(new THREE.Quaternion()); b.quaternion.premultiply(pq.clone().invert().multiply(new THREE.Quaternion().setFromAxisAngle(axis, deg * D2R)).multiply(pq)); };
-    for (const k of [2, 3]) {
-      const b = bones.find(x => x.name === `${f}_0${k}_${s}`); if (!b) continue;
-      let d = 0;
-      while (d > -60 && hits(k)) { turn(b, -2); d -= 2; }
-      if (d === 0) while (d < 90) { turn(b, 2); d += 2; if (hits(k)) { turn(b, -2); d -= 2; break; } }
-      out[f + k] = d;
-    }
-  }
-  p.root.updateMatrixWorld(true);
-  g.userData.wrap = out;
-}
-function phoneHeld(p, s = 'both', { glow = 0.5, slide = 0, thumbUnder = 0, wrap = false } = {}) {
-  const eyes = boneAt(p, 'head', [0, 0.06, 0.08]);
-  let c, n, up;
-  if (s === 'both') {
-    const L = palmOf(p, 'l'), R = palmOf(p, 'r');
-    n = L.n.clone().add(R.n).normalize();
-    c = L.c.clone().lerp(R.c, 0.5);
-    up = L.fwd.clone().add(R.fwd).normalize();
-  } else {
-    const h = palmOf(p, s);
-    ({ n, across: up } = h);
-    c = h.c.clone().addScaledVector(h.fwd, slide);
-  }
-  const z = n.clone().multiplyScalar(0.8).add(eyes.clone().sub(c).normalize().multiplyScalar(0.2)).normalize();
-  c = c.clone().addScaledVector(n, 0.029);
-  const y = up.clone().addScaledVector(z, -up.dot(z)).normalize(), x = y.clone().cross(z);
-  // in both hands it lies on the palms and fingers: its bottom edge (the body is centred on the group) near the
-  // heels of the hands, its top near the fingertips
-  if (s === 'both') c.addScaledVector(y, 0.045);
-  const g = new THREE.Group(); g.position.copy(c); g.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, z)); add(g);
-  // the palm's plane is not the fingers' plane: lay it on the fingers instead, tipped (about its width in both hands,
-  // about its length in one, the way the fingers run under it) the way that lets it sit lowest with no finger
-  // through it (a plank settling on the bumps under it), its back 1 mm off the skin
-  // wrap: the fingers then close round its far edge (it rests on the palm and the fingers' first segments)
-  restOnFingers(p, g, s === 'both' ? V3(1, 0, 0) : V3(0, 1, 0), wrap);
-  if (s !== 'both') { liftThumb(p, s, g, thumbUnder); clearThumb(p, s, g); }
-  if (wrap && s !== 'both') wrapFingers(p, s, g);
-  box(g, [0.072, 0.148, 0.009], { pos: [0, -0.074, -0.009], r: 0.004, tone: -0.35 });
-  box(g, [0.064, 0.136, 0.002], { pos: [0, -0.068, -0.0005], r: 0.001, tone: 0.3, emissive: glow });
+// A phone in one hand, where the pose was made to hold it: its middle a little ahead of the knuckles, lying on the
+// fingers (which close round its far edge), its top towards the index finger, the thumb on the glass.
+function phoneIn(p, s, { glow = 0.5, slide = 0.006, out = 0.0205, tilt = 0 } = {}) {
+  const { n } = palmOf(p, s), roots = ['index_01', 'middle_01', 'ring_01', 'pinky_01'].map(b => boneAt(p, `${b}_${s}`));
+  const k = roots.reduce((a, v) => a.add(v), V3(0, 0, 0)).multiplyScalar(0.25), fwd = k.clone().sub(boneAt(p, `hand_${s}`)).normalize();
+  const across = boneAt(p, `index_01_${s}`).sub(boneAt(p, `pinky_01_${s}`)).normalize();
+  const y = across.addScaledVector(n, -across.dot(n)).normalize().applyAxisAngle(n, tilt * D2R), x = y.clone().cross(n);
+  const g = new THREE.Group(); add(g);
+  g.position.copy(k).addScaledVector(fwd, slide).addScaledVector(n, out);
+  g.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, n));
+  box(g, [0.072, 0.148, 0.009], { pos: [0, -0.074, 0], r: 0.004, tone: -0.45 });
+  box(g, [0.066, 0.138, 0.002], { pos: [0, -0.069, 0.0042], r: 0.001, tone: 0.3, emissive: glow });
   return g;
 }
+// Something a person carries: it goes along when the crowd is given its places.
+function held(p, o) { p.root.updateMatrixWorld(true); p.root.attach(o); return o; }
 // The people the lab fitted (hands moved out of bodies and props) or closed round a bar: on the site their poses
 // come baked, fit and grip included, so they are plain person() calls in the same order.
 const fit = (name, opts) => person(name, opts);
@@ -522,8 +396,8 @@ export async function s01() {
   bedroom({ duvet: 0 });
   const hero = fit(HERO, { pose: 'lieBack', pos: [-0.27, 0.5, -1.17] });
   bedPillows(hero);
-  // the duvet up to his belly, over the arm along his side; his chest and the hand on it stay out
-  duvet(under(hero, -1.38), { ...MATTRESS, z0: -1.38 });
+  // the duvet up to his waist: his chest and both arms stay out
+  duvet(under(hero, -1.24, /(arm|hand|thumb|index|middle|ring|pinky)/), { ...MATTRESS, z0: -1.24 });
   phone(V3(-0.92, 0.633, -1.78), V3(-0.92, 2, -1.7), { glow: 0.45 });
   const cam = V3(0.95, 1.9, -0.05);
   shoot({ pos: cam.toArray(), target: [-0.32, 0.62, -1.62], fov: 34, focus: boneAt(hero, 'head').distanceTo(cam), range: 1.0, bokeh: 3 });
@@ -537,7 +411,7 @@ export async function s02() {
   // the screen, the screen turned to his face; the left hand rests on his thigh
   const hero = person(HERO, { pose: { ...seated('sitPhoneOne', 0.535), arm_r: { rel: [-0.06, 0.3, 0.3], pole: [-0.8, -1, -0.2] }, hand_r: { aim: [0.86, 0.3, 0.4], palm: [0.01, 0.79, -0.61] }, curl_r: 50, grip_r: [0.05, 0.3, 1.6] }, pos: [-0.52, 0, -0.85], heading: -90 * D2R });
   bedPillows();
-  const at = phoneHeld(hero, 'r', { glow: 0.55, slide: 0.065, thumbUnder: 4 }).position;
+  const at = phoneIn(hero, 'r', { glow: 0.6 }).position;
   glowOn(HERO, at, 0.06, 0.18);
   shoot({ pos: [-2.15, 1.35, 0.55], target: [-0.75, 0.95, -0.85], fov: 34, range: 0.9, bokeh: 4 });
 }
@@ -548,8 +422,7 @@ export async function s11() {
   bedPillows(hero);
   duvet(under(hero, -1.3, /(arm|hand|thumb|index|middle|ring|pinky)/), { ...MATTRESS, z0: -1.3 });
   const head = boneAt(hero, 'head', [0, 0.05, 0.09]);
-  // a little towards the fingers, so they close round its edge at their middle joints
-  const at = phoneHeld(hero, 'l', { glow: 0.8, wrap: true, slide: 0.015 }).position;
+  const at = phoneIn(hero, 'r', { glow: 0.8 }).position;
   glowOn(HERO, at, 0.45, 0.28, '#bfe9ff');
   const cam = V3(-1.48, 1.85, -0.7);
   shoot({ pos: cam.toArray(), target: [-0.18, 0.7, -1.6], fov: 34, focus: cam.distanceTo(head), range: 0.8, bokeh: 4.5 });
@@ -570,12 +443,12 @@ export async function s03() {
   windowPane(g, { pos: [-2.64, 1.0, 0.2], w: 1.4, h: 1.25, face: 'x', glow: 0.18 });
   P(g, 'tea_set_01', { pos: [-0.65, 0.9, -1.8], scale: 0.7 });
   P(g, 'potted_plant_04', { pos: [-1.2, 0.9, -1.85] });
-  P(g, 'wall_clock', { pos: [-2.58, 2.0, -0.9], rot: 90 });
+  still(P(g, 'wall_clock', { pos: [-2.58, 2.0, -0.9], rot: 90 }));
   P(g, 'round_wooden_table_01', { pos: [1.55, 0, 0.55], scale: 0.62 });
   P(g, 'painted_wooden_chair_01', { pos: [1.0, 0, 0.75], rot: 100 });
   P(g, 'painted_wooden_chair_01', { pos: [1.95, 0, 1.05], rot: -150 });
   P(g, 'potted_plant_02', { pos: [-2.1, 0, 1.4] });
-  const hero = fit(HERO, { pose: 'mugOne', pos: [0.15, 0, -1.0], heading: 12 * D2R });
+  const hero = fit(HERO, { pose: 'mugOne', pos: [0.15, 0, -1.3], heading: 12 * D2R });
   mugIn(hero, 'r');
   shoot({ pos: [1.85, 1.6, 2.55], target: [0.05, 1.02, -1.0], fov: 34, range: 1.0, bokeh: 3.5 });
 }
@@ -601,7 +474,7 @@ function crowd({ n = 40, area = [16, 18], center = [0, 0], keep = [[0, 0, 1.4]],
     const kind = R();
     const dir = (R() < 0.5 ? 0 : 180) + along + (R() - 0.5) * 40;
     if (statues && kind < 0.12) statue(['dennis', 'mei', 'fabienne'][i % 3], { pos: [x, y, z], heading: dir * D2R });
-    else if (kind < 0.25) { const n = WALKERS[i % WALKERS.length]; fit(n, { pose: i % 3 === 0 ? 'phone' : idleOf(n, i), pos: [x, y, z], heading: dir * D2R }); }
+    else if (kind < 0.25) { const n = WALKERS[i % WALKERS.length]; const who = fit(n, { pose: i % 3 === 0 ? 'phone' : idleOf(n, i), pos: [x, y, z], heading: dir * D2R }); if (i % 3 === 0) who.phone = held(who, phoneIn(who, 'r', { glow: 0.4 })); }
     else person(WALKERS[i % WALKERS.length], { walkAt: R() * 2.2, pos: [x, y, z], heading: dir * D2R });
   });
 }
@@ -663,15 +536,15 @@ export async function s05() {
   await begin('plum', []);
   const g = group();
   const L = 16, W = 2.9, H = 2.35;
-  box(g, [W, 0.06, L], { pos: [0, -0.05, -L / 2 + 2], r: 0.02, tone: 0.0 });
-  box(g, [0.1, H, L], { pos: [-W / 2 - 0.05, 0, -L / 2 + 2], r: 0.02, tone: -0.02 });
-  box(g, [0.1, H, L], { pos: [W / 2 + 0.05, 0, -L / 2 + 2], r: 0.02, tone: -0.02 });
-  box(g, [W + 0.2, 0.1, L], { pos: [0, H, -L / 2 + 2], r: 0.02, tone: -0.05 });
-  for (let i = 0; i < 3; i++) box(g, [0.36, 0.03, L - 1], { pos: [-0.75 + i * 0.75, H - 0.03, -L / 2 + 2], r: 0.01, tone: 0.25, emissive: 0.12 });
+  still(box(g, [W, 0.06, L], { pos: [0, -0.05, -L / 2 + 2], r: 0.02, tone: 0.0 }));
+  still(box(g, [0.1, H, L], { pos: [-W / 2 - 0.05, 0, -L / 2 + 2], r: 0.02, tone: -0.02 }));
+  still(box(g, [0.1, H, L], { pos: [W / 2 + 0.05, 0, -L / 2 + 2], r: 0.02, tone: -0.02 }));
+  still(box(g, [W + 0.2, 0.1, L], { pos: [0, H, -L / 2 + 2], r: 0.02, tone: -0.05 }));
+  for (let i = 0; i < 3; i++) still(box(g, [0.36, 0.03, L - 1], { pos: [-0.75 + i * 0.75, H - 0.03, -L / 2 + 2], r: 0.01, tone: 0.25, emissive: 0.12 }));
   for (const s of [-1, 1]) {
     for (let i = 0; i < 6; i++) {
       const z = 1.0 - i * 2.4;
-      box(g, [0.04, 0.75, 1.6], { pos: [s * (W / 2 - 0.01), 1.0, z], r: 0.01, tone: -0.35, emissive: 0.02 });
+      still(box(g, [0.04, 0.75, 1.6], { pos: [s * (W / 2 - 0.01), 1.0, z], r: 0.01, tone: -0.35, emissive: 0.02 }));
       box(g, [0.46, 0.44, 1.7], { pos: [s * (W / 2 - 0.25), 0, z], r: 0.04, tone: 0.05 });
       box(g, [0.1, 0.42, 1.7], { pos: [s * (W / 2 - 0.05), 0.44, z], r: 0.04, tone: 0.05 });
     }
@@ -683,14 +556,14 @@ export async function s05() {
   const hero = gripBar(HERO, { pose: 'poleHold', pos: [-0.3, 0, -1.52], heading: 12 * D2R }, 'l', { at: [0, 0, -1.2] });
   // seated along both sides: some on their phones, some resting upright, hands on their thighs
   const seatsL = [['claudia', 'sitPhoneOne', 1.0], ['sophia', 'sitRest', -1.75], ['eric', 'sitPhoneOne', -3.8], ['manuel', 'sitRest', -6.2]];
-  const seatsR = [['carla', 'sitPhoneOne', -0.4], ['manuel', 'sitRest', -2.6], ['sophia', 'sitPhoneOne', -4.4], ['claudia', 'sitRest', -6.6]];
+  const seatsR = [['carla', 'sitPhoneOne', -0.95], ['manuel', 'sitRest', -1.85], ['sophia', 'sitPhoneOne', -4.4], ['claudia', 'sitRest', -6.6]];
   for (const [side, seats] of [[-1, seatsL], [1, seatsR]]) {
     for (const [n, p, z] of seats) {
       const who = fit(n, { pose: seated(p, 0.44), pos: [side * (W / 2 - 0.3), 0, z], heading: -side * 90 * D2R });
-      if (p === 'sitPhoneOne') phoneHeld(who, 'r', { glow: 0.4 });
+      if (p === 'sitPhoneOne') phoneIn(who, 'r', { glow: 0.4 });
     }
   }
-  phoneHeld(fit('eric', { pose: 'phoneOne', pos: [-0.45, 0, -2.6], heading: 160 * D2R }), 'r', { glow: 0.4 });
+  phoneIn(fit('eric', { pose: 'phoneOne', pos: [-0.45, 0, -2.6], heading: 160 * D2R }), 'r', { glow: 0.4 });
   gripBar('carla', { pose: 'poleUp', pos: [0.35, 0, -3.8], heading: -20 * D2R }, 'r', { at: [0, 0, -3.6] });
   person('claudia', { pose: 'crossed', pos: [-0.35, 0, -5.2], heading: 30 * D2R });
   statue('mei', { pos: [0.4, 0, -6.4], heading: 200 * D2R });
@@ -731,7 +604,7 @@ function officePeople({ heroLook = null } = {}) {
   const workers = [['claudia', -3.6, 0], ['carla', -2.1, 0], ['manuel', -0.6, 0], ['eric', -3.6, 1], ['sophia', -0.6, 1]];
   const seat = (n, x, row, opts = {}) => {
     const z = row ? -0.85 - 0.66 : 0.6 + 0.66;
-    officeChair(scene, { pos: [x, 0, row ? z + 0.06 : z - 0.06], rot: row ? 0 : 180 });
+    officeChair(scene, { pos: [x, 0, row ? z + 0.2 : z - 0.2], rot: row ? 0 : 180 });
     // hands on the keyboard, not in it
     return fit(n, { pose: seated('desk', 0.46), pos: [x, 0, z], heading: row ? 0 : Math.PI, ...opts }, { props: true });
   };
@@ -755,8 +628,9 @@ export async function s07() {
   const hero = officePeople({ heroLook: MONITOR });
   const head = boneAt(hero, 'head', [0, 0.06, 0.08]);
   glowOn(HERO, V3(-2.1, 0.95, -0.7), 0.16, 0.42, '#e9f1ff');
-  const cam = head.clone().add(V3(-0.75, 0.04, 0.83));
-  shoot({ pos: cam.toArray(), target: head.clone().add(V3(-0.02, -0.07, -0.02)).toArray(), fov: 32, focus: cam.distanceTo(head), range: 0.45, bokeh: 6 });
+  // from beside his screen: his face, the fist at his mouth, the edge of the monitor he is staring at
+  const cam = head.clone().add(V3(-0.93, 0.0, 0.42));
+  shoot({ pos: cam.toArray(), target: head.clone().add(V3(-0.02, -0.07, -0.02)).toArray(), fov: 34, focus: cam.distanceTo(head), range: 0.45, bokeh: 6 });
 }
 
 // 8. Meeting: everyone is looking. A long table points at the screen wall; he presents at its far end and
@@ -798,8 +672,8 @@ export async function s09() {
   const g = group();
   box(g, [3.4, 0.03, 4], { pos: [0, -0.027, 0.6], r: 0.01, tone: 0.04 });
   stairs(g, { pos: [0, 0, -0.8], n: 9, w: 1.4 });
-  box(g, [0.12, 3.4, 6], { pos: [-0.76, 0, -1.4], r: 0.02, tone: -0.02 });
-  box(g, [3.4, 3.4, 0.12], { pos: [0, 0, -3.6], r: 0.02, tone: -0.04 });
+  still(box(g, [0.12, 3.4, 6], { pos: [-0.76, 0, -1.4], r: 0.02, tone: -0.02 }));
+  still(box(g, [3.4, 3.4, 0.12], { pos: [0, 0, -3.6], r: 0.02, tone: -0.04 }));
   solid(g, cyl(0.025, 3.2, 10), { pos: [-0.62, 1.45, -1.9], rot: [-30.4, 0, 0], tone: 0.2 });
   box(g, [0.42, 0.16, 0.04], { pos: [-0.2, 2.6, -3.53], r: 0.01, tone: 0.5, emissive: 0.6 });
   // he sits on the first step, feet on the landing
@@ -824,15 +698,15 @@ export async function s10() {
   const EZ = -0.44; // the father's place at the head of the table, off its middle so the brother doesn't hide him
   for (const [x, z] of [[-0.55, -0.62], [0.55, -0.62], [-0.55, 0.02], [0.55, 0.02], [-0.85, EZ]]) solid(g, cyl(0.12, 0.012, 24), { pos: [x * (x === -0.85 ? 1 : 1), top + 0.006, z], tone: 0.3 });
   const mg = [-0.27, 0.15]; // the brother's glass, by his right hand
-  for (const [x, z] of [[-0.3, -0.47], [0.66, -0.6], mg, [0.75, 0.0]]) solid(g, cyl(0.035, 0.12, 16), { pos: [x, top + 0.06, z], tone: 0.35 });
+  for (const [x, z] of [[-0.3, -0.47], [0.76, -0.56], mg, [0.75, 0.0]]) solid(g, cyl(0.035, 0.12, 16), { pos: [x, top + 0.06, z], tone: 0.35 });
   solid(g, cyl(0.17, 0.1, 24, 0.12), { pos: [0.1, top + 0.05, -0.3], tone: 0.2 });
   // family: father at the head, mother and him on one side, brother opposite; the sister just arrived with her son
   const seat = (x, z, rot) => P(g, 'dining_chair_02', { pos: [x, 0, z], rot });
   // her chair turned with her toward him
-  seat(-1.25, EZ, 90); seat(-0.55, -1.12, 20); seat(0.47, -1.12, 0); seat(-0.47, 0.52, 180);
+  seat(-1.16, EZ, 90); seat(-0.55, -1.06, 16); seat(0.47, -1.04, 0); seat(-0.47, 0.46, 180);
   // he holds his glass without drinking, eyes on his plate
   // (his right hand lifted onto the cloth's top, the rest of the family's hands rest there too)
-  const hero = gripBar(HERO, { pose: { ...seated('tableGlass', 0.47), nudge_r: [0, 0.028, 0] }, pos: [0.47, 0, -1.08], heading: 0, lookAt: [0.45, 0.76, -0.6] }, 'l', { at: [0.66, 0, -0.6], r: 0.035 });
+  const hero = gripBar(HERO, { pose: { ...seated('tableGlass', 0.47), nudge_r: [0, 0.028, 0] }, pos: [0.47, 0, -1.08], heading: 0, lookAt: [0.45, 0.76, -0.6] }, 'l', { at: [0.76, 0, -0.56], r: 0.035 });
   const eyes = boneAt(hero, 'head', [0, 0.06, 0.08]).toArray();
   // the family sit up, each in a way of their own: the father with one forearm on the table (on the mother's side,
   // clear of the brother's hands) and the other hand in his lap, the mother with her hands together on it, the
@@ -931,16 +805,16 @@ export async function s15() {
     const side = i % 2 ? 1 : -1, z = 4 - Math.floor(i / 2) * 4.2;
     tree(g, { pos: [side * (3.6 + (i % 3) * 0.9), 0, z], h: 2.3 + (i % 4) * 0.35, r: 1.0 + (i % 3) * 0.15, seed: 40 + i });
   }
-  P(g, 'painted_wooden_bench', { pos: [2.2, 0, -3.5], rot: -90 });
-  P(g, 'painted_wooden_bench', { pos: [-2.2, 0, -8.0], rot: 90 });
+  bench(g, { pos: [2.2, 0, -3.5], rot: -90 });
+  bench(g, { pos: [-2.2, 0, -8.0], rot: 90 });
   P(g, 'street_lamp_01', { pos: [2.1, 0, -6.2] });
   P(g, 'street_lamp_01', { pos: [-2.1, 0, -1.0] });
   person(HERO, { walkAt: 0.55, pos: [-0.45, 0, 0], heading: 180 * D2R });
   statue('fabienne', { pos: [0.45, 0, -0.2], heading: 175 * D2R });
   person('carla', { walkAt: 1.6, pos: [-0.3, 0, -6.5], heading: 0 });
   // two on the far bench, sitting upright, hands on their thighs
-  fit('eric', { pose: seated('sitRest', 0.45, 0), pos: [-2.05, 0, -7.75], heading: 90 * D2R });
-  fit('sophia', { pose: seated('sitNeat', 0.45, 0), pos: [-2.05, 0, -8.35], heading: 90 * D2R });
+  fit('eric', { pose: seated('sitRest', 0.45, 0), pos: [-2.05, 0, -7.7], heading: 90 * D2R });
+  fit('sophia', { pose: seated('sitNeat', 0.45, 0), pos: [-2.05, 0, -8.28], heading: 90 * D2R });
   person('claudia', { walkAt: 0.2, pos: [0.6, 0, -11], heading: 10 * D2R });
   shoot({ pos: [1.4, 1.5, 4.6], target: [0.0, 1.0, -0.8], fov: 34, focus: 5.0, range: 2.0, bokeh: 3 });
 }
@@ -948,12 +822,12 @@ export async function s15() {
 // 16. You are not alone: everyone around him.
 export async function s16() {
   await begin('lavender', []);
-  const ring = [['carla', 0.8, 0.3], ['sophia', -0.85, -0.05], ['eric', -1.45, -0.85], ['manuel', 1.5, -0.6], ['claudia', 0.45, -1.3], ['dennis', -0.6, -1.85], ['mei', 2.15, -1.6], ['fabienne', -2.2, -1.9]];
+  const ring = [['carla', 0.64, -0.1], ['sophia', -0.78, 0.0], ['eric', -1.45, -0.85], ['manuel', 1.35, -0.45], ['claudia', 0.45, -1.3], ['dennis', -0.6, -1.85], ['mei', 2.15, -1.6], ['fabienne', -2.2, -1.9]];
   const hero = person(HERO, { pose: 'armsDown', pos: [0, 0, 0], heading: 0 });
   const eyes = boneAt(hero, 'head', [0, 0.06, 0.08]).toArray();
   for (const [n, x, z] of ring) {
     // half turned to him, half to the front
-    const h = Math.atan2(-x, -z) * 0.55 + Math.atan2(-x * 0.3, 3 - z * 0.2) * 0.45;
+    const h = n === 'carla' ? -62 * D2R : Math.atan2(-x, -z) * 0.55 + Math.atan2(-x * 0.3, 3 - z * 0.2) * 0.45;
     if (['dennis', 'mei', 'fabienne'].includes(n)) statue(n, { pos: [x, 0, z], heading: h });
     else fit(n, { pose: idleOf(n, x), pos: [x, 0, z], heading: h, lookAt: eyes });
   }

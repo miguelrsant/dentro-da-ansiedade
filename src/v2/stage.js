@@ -97,7 +97,7 @@ export async function createStage({ canvas, veil, mobile }) {
   addEventListener('resize', resize);
 
   E.onProgress(f => { store.loadProgress = Math.round(f * 70); emit(); });
-  await Promise.all([E.loadPeople(!mobile), E.loadPoses(), M.loadMotion()]);
+  await Promise.all([E.loadPeople(), E.loadPoses(), M.loadMotion()]);
   M.prepareWalk();
   store.loadProgress = 80; emit();
   const start = Math.min(N - 1, Math.max(0, Math.round(store.progress)));

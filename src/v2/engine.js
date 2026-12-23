@@ -2,12 +2,14 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.js';
 import * as SkeletonUtils from 'three/examples/jsm/utils/SkeletonUtils.js';
-import { EffectComposer, RenderPass, EffectPass, DepthOfFieldEffect, BloomEffect, VignetteEffect } from 'postprocessing';
+import { EffectComposer, RenderPass, EffectPass, DepthOfFieldEffect, BloomEffect, VignetteEffect, MaskFunction } from 'postprocessing';
 import { N8AOPostPass } from 'n8ao';
 import { createSharedUniforms, createPersonMaterial } from '../three/personMaterial.js';
 import { createBackdrop } from '../three/backdrop.js';
 import { GrainEffect } from '../three/GrainEffect.js';
 import { stageUniformsGLSL, stageFunctionsGLSL } from '../three/stage.glsl.js';
+import { lightUniformsGLSL, lightFunctionsGLSL, lightDefines } from '../three/light.glsl.js';
+import { setFace } from './face.js';
 import { seated } from './posing.js';
 export { seated };
 
@@ -16,6 +18,7 @@ export { seated };
 // motion-capture files or IK: every person() call takes the next baked pose of the scene being built.
 
 THREE.ColorManagement.enabled = false;
+
 const BASE = import.meta.env.BASE_URL;
 export const PEOPLE = ['claudia', 'carla', 'eric', 'sophia', 'nathan', 'manuel'];
 // posed scans without a skeleton: Dennis in a suit, Mei with a binder, Fabienne holding Percy
@@ -29,22 +32,52 @@ shared.uPropBright = { value: new THREE.Color('#c9cdf6') };
 export const world = new THREE.Scene();
 export const camera = new THREE.PerspectiveCamera(30, 16 / 9, 0.1, 200);
 world.add(createBackdrop(shared));
-// a real floor at y = 0 with the stage gradient, so the AO pass has a surface to darken under people
+// a real floor at y = 0 with the stage gradient: it takes the people's shadows, and gives the AO pass a surface to darken
 const floor = new THREE.Mesh(new THREE.PlaneGeometry(400, 400).rotateX(-Math.PI / 2), new THREE.ShaderMaterial({
   uniforms: shared,
+  defines: lightDefines,
   vertexShader: 'varying vec3 vWorld; void main(){ vec4 wp = modelMatrix * vec4(position, 1.0); vWorld = wp.xyz; gl_Position = projectionMatrix * viewMatrix * wp; }',
   fragmentShader: `${stageUniformsGLSL}
+    ${lightUniformsGLSL}
+    uniform vec3 uColorDark;
     varying vec3 vWorld;
     ${stageFunctionsGLSL}
-    void main(){ vec3 rd = normalize(vWorld - cameraPosition); gl_FragColor = vec4(envColor(cameraPosition, rd), 1.0); }`,
+    ${lightFunctionsGLSL}
+    void main(){
+      vec3 rd = normalize(vWorld - cameraPosition);
+      vec3 c = envColor(cameraPosition, rd);
+      float s = 1.0 - keyShadow(vWorld, vec3(0.0, 1.0, 0.0));
+      gl_FragColor = vec4(mix(c, c * mix(vec3(1.0), uColorDark, 0.55) * 0.78, s * 0.8), 1.0);
+    }`,
 }));
 floor.renderOrder = -9;
 world.add(floor);
 
 // ---------- renderer and post effects ----------
 
-let renderer, composer, ao, dof, baseRatio = 1, bokehMul = 1;
+// The library adds the blurred background on top of the sharp picture, which drew a bright outline round whoever is in
+// focus and a line across the floor. Here the background's colour is averaged over the background only and then mixed in.
+function cleanEdges(effect) {
+  effect.maskFunction = MaskFunction.MULTIPLY_RGB_SET_ALPHA;
+  effect.setFragmentShader(/* glsl */ `
+    uniform mediump sampler2D nearColorBuffer;
+    uniform mediump sampler2D farColorBuffer;
+    uniform lowp sampler2D nearCoCBuffer;
+    uniform lowp sampler2D farCoCBuffer;
+    uniform float scale;
+    void mainImage(const in vec4 inputColor, const in vec2 uv, const in float depth, out vec4 outputColor) {
+      vec2 h = texelSize * 0.5;
+      float far = texture2D(farCoCBuffer, uv + h).g + texture2D(farCoCBuffer, uv - h).g
+        + texture2D(farCoCBuffer, uv + vec2(h.x, -h.y)).g + texture2D(farCoCBuffer, uv + vec2(-h.x, h.y)).g;
+      vec4 back = texture2D(farColorBuffer, uv);
+      vec3 c = mix(inputColor.rgb, back.rgb / max(back.a, 0.01), min(far * 0.25 * scale, 1.0) * smoothstep(0.01, 0.05, back.a));
+      outputColor = vec4(mix(c, texture2D(nearColorBuffer, uv).rgb, min(texture2D(nearCoCBuffer, uv).r * scale, 1.0)), inputColor.a);
+    }`);
+}
+
+let renderer, composer, ao, dof, baseRatio = 1, bokehMul = 1, phone = false;
 export function createRenderer(canvas, { mobile = false } = {}) {
+  phone = mobile;
   renderer = new THREE.WebGLRenderer({ canvas, antialias: false, alpha: false, stencil: false, powerPreference: 'high-performance' });
   baseRatio = Math.min(devicePixelRatio, mobile ? 1.25 : 1.5);
   bokehMul = mobile ? 0.6 : 1; // the half-resolution blur on phones shows halos at full strength
@@ -62,12 +95,14 @@ export function createRenderer(canvas, { mobile = false } = {}) {
   ao.setQualityMode(mobile ? 'Low' : 'Medium');
   composer.addPass(ao);
   dof = new DepthOfFieldEffect(camera, { worldFocusDistance: 4, worldFocusRange: 1.2, bokehScale: 4, resolutionScale: mobile ? 0.5 : 0.75 });
+  cleanEdges(dof);
   const bloom = new BloomEffect({ intensity: 0.6, luminanceThreshold: 0.93, luminanceSmoothing: 0.12, mipmapBlur: true, radius: 0.75 });
   const vignette = new VignetteEffect({ offset: 0.32, darkness: 0.3 });
   const grain = new GrainEffect({ opacity: 0.06 });
   // one pass after the AO, drawn straight to the screen: a second pass that reads depth would draw into the
   // buffer that holds the depth texture when there is no multisampling (phones), and WebGL drops that draw
   composer.addPass(new EffectPass(camera, dof, bloom, vignette, grain));
+  createShadow(mobile);
   return renderer;
 }
 export function setSize(w, h) {
@@ -76,7 +111,7 @@ export function setSize(w, h) {
   camera.aspect = w / h;
   camera.updateProjectionMatrix();
 }
-export function renderFrame(dt) { composer.render(dt); }
+export function renderFrame(dt) { if (shown) drawShadow(shown); composer.render(dt); }
 // a fraction of the starting pixel ratio, for slow machines
 export function setPixelScale(f) {
   renderer.setPixelRatio(baseRatio * f);
@@ -89,37 +124,114 @@ export function setFocus(distance, range, bokeh) {
   dof.bokehScale = bokeh * bokehMul;
 }
 
+// ---------- the key light's shadow ----------
+
+// One orthographic depth map, seen from the key light, over the part of the set where the story happens. Everything on
+// layer 1 casts (people and furniture; the cut-away walls and ceilings would only put the whole room in the shade).
+const shadowCam = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.5, 40);
+shadowCam.layers.set(1);
+const depthMat = new THREE.ShaderMaterial({
+  side: THREE.DoubleSide, polygonOffset: true, polygonOffsetFactor: 1.5, polygonOffsetUnits: 2,
+  vertexShader: '#include <common>\n#include <skinning_pars_vertex>\nvoid main(){\n#include <skinbase_vertex>\n#include <begin_vertex>\n#include <skinning_vertex>\ngl_Position = projectionMatrix * modelViewMatrix * vec4(transformed, 1.0); }',
+  fragmentShader: 'void main(){ gl_FragColor = vec4(1.0); }',
+});
+let shadowRT = null;
+function createShadow(mobile) {
+  const n = mobile ? 1024 : 2048;
+  lightDefines.SHADOW_TAPS = mobile ? 7 : 13;
+  const depth = new THREE.DepthTexture(n, n, THREE.UnsignedIntType);
+  depth.compareFunction = THREE.LessEqualCompare;
+  depth.minFilter = depth.magFilter = THREE.LinearFilter;
+  shadowRT = new THREE.WebGLRenderTarget(n, n, { format: THREE.RedFormat, depthTexture: depth, generateMipmaps: false });
+  shared.uShadowMap.value = depth;
+  shared.uShadow.value.x = 1 / n;
+}
+const toUv = new THREE.Matrix4().set(0.5, 0, 0, 0.5, 0, 0.5, 0, 0.5, 0, 0, 0.5, 0.5, 0, 0, 0, 1);
+function drawShadow(r) {
+  const { at, size } = r.light;
+  shadowCam.position.copy(at).addScaledVector(shared.uKeyDir.value, 14);
+  shadowCam.lookAt(at);
+  shadowCam.left = shadowCam.bottom = -size; shadowCam.right = shadowCam.top = size;
+  shadowCam.updateProjectionMatrix(); shadowCam.updateMatrixWorld();
+  shared.uShadowMatrix.value.copy(toUv).multiply(shadowCam.projectionMatrix).multiply(shadowCam.matrixWorldInverse);
+  // the same softness in metres whatever the size of the map's area
+  shared.uShadow.value.y = Math.min(16, 0.035 / (2 * size * shared.uShadow.value.x));
+  world.overrideMaterial = depthMat;
+  renderer.setRenderTarget(shadowRT);
+  renderer.clear();
+  renderer.render(world, shadowCam);
+  renderer.setRenderTarget(null);
+  world.overrideMaterial = null;
+}
+
 // ---------- assets ----------
 
 const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-const texLoader = new THREE.TextureLoader();
 export const models = {};
 export const mats = {};
-const flat = new THREE.DataTexture(new Uint8Array([128, 128, 255, 255]), 1, 1); // a flat normal, no cavity
-flat.needsUpdate = true;
+const pixel = (...c) => { const t = new THREE.DataTexture(new Uint8Array(c), 1, 1); t.needsUpdate = true; return t; };
+const plainSheet = pixel(128, 128, 150, 158), plainMask = pixel(0, 0, 0, 255); // flat, mid-tone cloth, until a person's own arrive
 let progressCb = () => {};
 export const onProgress = cb => { progressCb = cb; };
 
-// The nine people, each with a placeholder detail map until its own arrives (the hero's at 4K).
-export async function loadPeople(hiDetail = true) {
+// Each person comes with two pictures (scripts/people): a grey sheet holding four planes side by side (normal x and y,
+// value, cavity), so every plane keeps its full sharpness through WebP, and a small colour mask (skin, hair, blush).
+// They are laid into GPU textures here once and the big decoded picture is let go.
+const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), null);
+quad.frustumCulled = false;
+const quadCam = new THREE.Camera();
+const layMat = planes => new THREE.ShaderMaterial({
+  uniforms: { t: { value: null } }, depthTest: false, depthWrite: false,
+  vertexShader: 'varying vec2 v; void main(){ v = vec2(uv.x, 1.0 - uv.y); gl_Position = vec4(position.xy, 0.0, 1.0); }',
+  fragmentShader: planes
+    ? 'uniform sampler2D t; varying vec2 v; void main(){ vec2 h = v * 0.5; gl_FragColor = vec4(texture2D(t, h).r, texture2D(t, h + vec2(0.5, 0.0)).r, texture2D(t, h + vec2(0.0, 0.5)).r, texture2D(t, h + 0.5).r); }'
+    : 'uniform sampler2D t; varying vec2 v; void main(){ gl_FragColor = vec4(texture2D(t, v).rgb, 1.0); }',
+});
+const layers = { planes: layMat(true), mask: layMat(false) };
+async function picture(url) {
+  const blob = await (await fetch(url)).blob();
+  let img;
+  try { img = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }); } catch {
+    img = new Image(); img.src = URL.createObjectURL(blob); await img.decode();
+  }
+  return img;
+}
+async function lay(url, kind) {
+  const img = await picture(url), planes = kind === 'planes', n = planes ? img.width / 2 : img.width;
+  const src = new THREE.Texture(img);
+  src.flipY = false; src.generateMipmaps = false; src.minFilter = src.magFilter = THREE.NearestFilter;
+  if (planes) src.format = THREE.RedFormat;
+  src.needsUpdate = true;
+  const rt = new THREE.WebGLRenderTarget(n, n, { depthBuffer: false, generateMipmaps: true, minFilter: THREE.LinearMipmapLinearFilter, magFilter: THREE.LinearFilter, anisotropy: phone ? 4 : 8 });
+  layers[kind].uniforms.t.value = src;
+  quad.material = layers[kind];
+  const was = renderer.getRenderTarget();
+  renderer.setRenderTarget(rt);
+  renderer.render(quad, quadCam);
+  renderer.setRenderTarget(was);
+  layers[kind].uniforms.t.value = null;
+  src.dispose(); img.close?.();
+  return rt.texture;
+}
+
+// The nine people: the bodies first, then the hero's pictures; the others' follow in the background.
+export async function loadPeople() {
   const names = [...PEOPLE, ...STATUES];
   let done = 0;
   await Promise.all(names.map(async n => {
     models[n] = await loader.loadAsync(`${BASE}models/${n}.glb`);
-    mats[n] = createPersonMaterial(shared, { uDetail: { value: flat } });
+    mats[n] = createPersonMaterial(shared, { uSheet: { value: plainSheet }, uMask: { value: plainMask } });
     progressCb(++done / names.length);
   }));
-  const detail = n => {
-    const url = n === HERO && hiDetail ? `${BASE}detail4k/${n}.webp` : `${BASE}detail/${n}.webp`;
-    return texLoader.loadAsync(url).then(t => {
-      t.anisotropy = 8; t.generateMipmaps = true; t.minFilter = THREE.LinearMipmapLinearFilter;
-      mats[n].uniforms.uDetail.value = t;
-    });
+  const dress = async n => {
+    const u = mats[n].uniforms;
+    [u.uSheet.value, u.uMask.value] = await Promise.all([lay(`${BASE}people/${n}.webp`, 'planes'), lay(`${BASE}people/${n}-mask.webp`, 'mask')]);
   };
-  // the hero first; the others follow in the background
-  await detail(HERO);
-  Promise.all(names.filter(n => n !== HERO).map(detail)).catch(e => console.warn(e));
+  await dress(HERO);
+  rest = Promise.all(names.filter(n => n !== HERO).map(dress)).catch(e => console.warn(e));
 }
+let rest = null;
+export const loadRest = () => rest; // resolves when everyone is dressed (tests)
 
 let baked = null;
 export const bakedPose = (id, i) => baked?.[id]?.[i];
@@ -134,7 +246,7 @@ export let scene = null;
 let rec = null, k = 0;
 export function startBuild(id) {
   scene = new THREE.Group();
-  rec = { id, group: scene, palette: null, glows: [], cam: null, hero: null, people: [], statues: [] };
+  rec = { id, group: scene, palette: null, glows: [], cam: null, light: null, hero: null, people: [], statues: [] };
   k = 0;
   return rec;
 }
@@ -160,7 +272,8 @@ export function person(name, { pos = [0, 0, 0], heading = 0, walkAt = null } = {
   root.updateMatrixWorld(true);
   scene.add(root);
   // what motion.js needs to move them: which call of the scene this was, and where it stood
-  const p = { root, model, bones, name, k: k - 1, walkAt, pos: [...pos], heading };
+  const p = { root, model, bones, name, k: k - 1, walkAt, pos: [...pos], heading, face: b?.face || {} };
+  setFace(models, p, p.face);
   rec.people.push(p);
   if (name === HERO && !rec.hero) rec.hero = p;
   return p;
@@ -195,6 +308,13 @@ export function setPalette(p) {
 let shown = null;
 export function show(r) {
   if (shown === r) return;
+  if (!r.lit) { // who casts a shadow, and where the light's map lies: round the hero unless the scene says otherwise
+    r.group.traverse(o => { if (o.isMesh && !o.userData.noCast) o.layers.enable(1); });
+    r.light ??= {};
+    r.light.at ??= new THREE.Vector3(...(r.cam?.target ?? [0, 0, 0])).setY(0.6);
+    r.light.size ??= 3.2;
+    r.lit = true;
+  }
   if (shown) world.remove(shown.group);
   world.add(r.group);
   setPalette(r.palette);
