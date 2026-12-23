@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { person, statue, boneAt, seated, scene, shared, currentBuild } from './engine.js';
 import { POSES, STANDING } from './posing.js';
 import { loadProps, prop, rbox, propMaterial } from './props.js';
+import { loadBed } from './drape.js';
 import { PALETTES } from '../story.js';
 
 const D2R = Math.PI / 180;
@@ -188,6 +189,11 @@ function duvet(points, { x0, x1, z0, z1, top = 0.5, thick = 0.045, slope = 0.85,
   geo.setIndex(idx); geo.computeVertexNormals();
   const mesh = new THREE.Mesh(geo, propMaterial(shared, { tone, side: THREE.DoubleSide }));
   return add(mesh);
+}
+// The bedclothes simulated for this scene; the height fields above stand in for them where they cannot be read.
+function bedclothes(cloth, otherwise) {
+  if (!cloth) return otherwise();
+  for (const { geometry, tone } of cloth) add(new THREE.Mesh(geometry, propMaterial(shared, { tone, side: THREE.DoubleSide })));
 }
 // The body points a duvet covers: everything past its top edge, minus the bones left out (an arm on top).
 const under = (p, z0, leave = /^$/) => bodyPoints(p).filter(({ v, bone }) => v.z > z0 && !leave.test(bone));
@@ -392,35 +398,32 @@ function bedPillows(p = null) {
   pillow({ cx: 0.468, cz: -1.895, press: pts });
 }
 export async function s01() {
-  await begin('dawn', BEDROOM_PROPS);
+  const [cloth] = await Promise.all([loadBed('s01'), begin('dawn', BEDROOM_PROPS)]);
   bedroom({ duvet: 0 });
   const hero = fit(HERO, { pose: 'lieBack', pos: [-0.27, 0.5, -1.17] });
-  bedPillows(hero);
   // the duvet up to his waist: his chest and both arms stay out
-  duvet(under(hero, -1.24, /(arm|hand|thumb|index|middle|ring|pinky)/), { ...MATTRESS, z0: -1.24 });
+  bedclothes(cloth, () => { bedPillows(hero); duvet(under(hero, -1.24, /(arm|hand|thumb|index|middle|ring|pinky)/), { ...MATTRESS, z0: -1.24 }); });
   phone(V3(-0.92, 0.633, -1.78), V3(-0.92, 2, -1.7), { glow: 0.45 });
   const cam = V3(0.95, 1.9, -0.05);
   shoot({ pos: cam.toArray(), target: [-0.32, 0.62, -1.62], fov: 34, focus: boneAt(hero, 'head').distanceTo(cam), range: 1.0, bokeh: 3 });
 }
 export async function s02() {
-  await begin('dawn', BEDROOM_PROPS);
+  const [cloth] = await Promise.all([loadBed('s02'), begin('dawn', BEDROOM_PROPS)]);
   bedroom({ duvet: 0 });
   // he sits on the bare edge of the mattress; the duvet he threw off lies rumpled on the far side
-  duvet(rumple({ x0: -0.1, x1: 0.78, z0: -1.52, z1: -0.25, seed: 4 }), { ...MATTRESS, x0: -0.2, z0: -1.6 });
+  bedclothes(cloth, () => { bedPillows(); duvet(rumple({ x0: -0.1, x1: 0.78, z0: -1.52, z1: -0.25, seed: 4 }), { ...MATTRESS, x0: -0.2, z0: -1.6 }); });
   // the phone gripped in his right hand in front of his chest: it rests on his fingers, the thumb comes round over
   // the screen, the screen turned to his face; the left hand rests on his thigh
   const hero = person(HERO, { pose: { ...seated('sitPhoneOne', 0.535), arm_r: { rel: [-0.06, 0.3, 0.3], pole: [-0.8, -1, -0.2] }, hand_r: { aim: [0.86, 0.3, 0.4], palm: [0.01, 0.79, -0.61] }, curl_r: 50, grip_r: [0.05, 0.3, 1.6] }, pos: [-0.52, 0, -0.85], heading: -90 * D2R });
-  bedPillows();
   const at = phoneIn(hero, 'r', { glow: 0.6 }).position;
   glowOn(HERO, at, 0.06, 0.18);
   shoot({ pos: [-2.15, 1.35, 0.55], target: [-0.75, 0.95, -0.85], fov: 34, range: 0.9, bokeh: 4 });
 }
 export async function s11() {
-  await begin('night', BEDROOM_PROPS, 'night');
+  const [cloth] = await Promise.all([loadBed('s11'), begin('night', BEDROOM_PROPS, 'night')]);
   bedroom({ duvet: 0, glow: 0.04 });
   const hero = fit(HERO, { pose: 'lieSide', pos: [-0.06, 0.5, -1.22] });
-  bedPillows(hero);
-  duvet(under(hero, -1.3, /(arm|hand|thumb|index|middle|ring|pinky)/), { ...MATTRESS, z0: -1.3 });
+  bedclothes(cloth, () => { bedPillows(hero); duvet(under(hero, -1.3, /(arm|hand|thumb|index|middle|ring|pinky)/), { ...MATTRESS, z0: -1.3 }); });
   const head = boneAt(hero, 'head', [0, 0.05, 0.09]);
   const at = phoneIn(hero, 'r', { glow: 0.8 }).position;
   glowOn(HERO, at, 0.45, 0.28, '#bfe9ff');

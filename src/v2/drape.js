@@ -24,6 +24,31 @@ async function read(file) {
 }
 const once = (map, key, make) => { if (!map.has(key)) map.set(key, make().catch(e => { console.warn('cloth', key, e); return []; })); return map.get(key); };
 
+// The bedclothes of a scene, simulated in Blender: a duvet of two layers full of air dropped over whoever lies there, and
+// two pillows blown up under his head. Each is a grid of points, its top wrapped round the rim, in whole millimetres.
+// public/v2/cloth/bed-<scene>.cloth -> [{ geometry, tone }], or null where it cannot be read.
+export async function loadBed(id) {
+  if (typeof DecompressionStream === 'undefined') return null;
+  const r = await fetch(`${BASE}v2/cloth/bed-${id}.cloth`).catch(() => null);
+  if (!r?.ok || (r.headers.get('content-type') || '').includes('text/html')) return null;
+  const raw = new Uint8Array(await new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer());
+  const len = new DataView(raw.buffer).getUint32(0, true), { g } = JSON.parse(new TextDecoder().decode(raw.subarray(4, 4 + len)));
+  let at = 4 + len;
+  return g.map(({ w, h, o, t }) => {
+    const n = w * h, pos = new Float32Array(n * 3), idx = [];
+    for (let c = 0; c < 3; c++, at += 2 * n) for (let j = 0, first = 0; j < h; j++) for (let i = 0, a = 0; i < w; i++) {
+      const k = j * w + i, u = raw[at + k] | (raw[at + n + k] << 8), d = (u >>> 1) ^ -(u & 1);
+      a = i ? a + d : (first += d);
+      pos[k * 3 + c] = (a + o[c]) / 1000;
+    }
+    for (let j = 0; j < h - 1; j++) for (let i = 0; i < w - 1; i++) { const a = j * w + i, b = a + 1, c = a + w, d = c + 1; idx.push(a, b, c, b, d, c); }
+    const geometry = new THREE.BufferGeometry();
+    geometry.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geometry.setIndex(idx); geometry.computeVertexNormals();
+    return { geometry, tone: t };
+  });
+}
+
 const poses = new Map(), strides = new Map();
 export const loadDrape = id => once(poses, id, () => read(id));
 const loadStride = name => once(strides, name, () => read(`walk-${name}`));
